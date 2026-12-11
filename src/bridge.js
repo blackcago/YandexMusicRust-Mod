@@ -1,0 +1,1789 @@
+(function () {
+  if (window !== window.top) return;
+
+  const runtime = __YM_RUNTIME_INFO__;
+  const listeners = new Map();
+  let reqCounter = 1;
+  const pending = new Map();
+
+  function send(channel, payload) {
+    try {
+      window.ipc.postMessage(JSON.stringify({ type: 'send', channel, payload }));
+    } catch (e) {
+      console.error('[YM-Rust] IPC send failed:', channel, e);
+    }
+  }
+
+  function invoke(channel, payload) {
+    return new Promise((resolve) => {
+      const id = reqCounter++;
+      pending.set(id, resolve);
+      try {
+        window.ipc.postMessage(JSON.stringify({ type: 'invoke', id, channel, payload }));
+      } catch (e) {
+        pending.delete(id);
+        resolve(undefined);
+      }
+    });
+  }
+
+  function subscribe(channel, listener) {
+    if (!listeners.has(channel)) listeners.set(channel, new Set());
+    listeners.get(channel).add(listener);
+    return () => {
+      const set = listeners.get(channel);
+      if (set) set.delete(listener);
+    };
+  }
+
+  window.__ymDispatch = function (channel, payload) {
+    const set = listeners.get(channel);
+    if (!set) return;
+    for (const fn of set) {
+      try {
+        fn(payload);
+      } catch (e) {
+        console.error('[YM-Rust] Listener error:', channel, e);
+      }
+    }
+  };
+
+  window.__ymResolve = function (id, result) {
+    const resolve = pending.get(id);
+    if (resolve) {
+      pending.delete(id);
+      resolve(result);
+    }
+  };
+
+  // --- Track & Playback state tracking ---
+  const trackState = {
+    trackId: null,
+    title: '',
+    artist: '',
+    coverUrl: '',
+    position: 0,
+    duration: 0,
+    isPlaying: false,
+    posUpdatedAt: Date.now(),
+  };
+
+  const bridge = {
+    runtime,
+    window: {
+      minimize: () => send('desktop:window:minimize'),
+      maximize: () => send('desktop:window:maximize'),
+      close: () => send('desktop:window:close'),
+    },
+    app: {
+      ready: (language) => send('desktop:application:ready', language),
+      setTheme: (theme) => send('desktop:application:theme', theme),
+      installUpdate: () => send('desktop:application:install-update'),
+      onUpdateAvailable: (l) => subscribe('desktop:application:update-available', l),
+      onRefreshData: (l) => subscribe('desktop:application:refresh-data', l),
+      onFirstLaunch: (l) => subscribe('desktop:application:first-launch', l),
+      onProbabilityBucket: (l) => subscribe('desktop:application:probability-bucket', l),
+      onLoadReleaseNotes: (l) => subscribe('desktop:application:load-release-notes', l),
+    },
+    authorization: {
+      getPassportLogin: () => invoke('desktop:authorization:get-passport-login'),
+      getYandexUid: () => invoke('desktop:authorization:get-yandex-uid'),
+      reportDiagnostic: (payload) => send('desktop:authorization:diagnostic', payload),
+    },
+    player: {
+      reportState: (state) => {
+        if (state && typeof state.isPlaying === 'boolean') {
+          if (trackState.isPlaying !== state.isPlaying) {
+            // Freeze current extrapolated position on pause
+            if (!state.isPlaying && trackState.duration > 0) {
+              const dt = (Date.now() - trackState.posUpdatedAt) / 1000;
+              trackState.position = Math.min(trackState.duration, trackState.position + dt);
+            }
+            trackState.posUpdatedAt = Date.now();
+            trackState.isPlaying = state.isPlaying;
+            scheduleDiscordSync(true);
+          }
+        }
+        send('desktop:player:state', state);
+      },
+      onAction: (l) => subscribe('desktop:player:action', l),
+    },
+    navigation: {
+      onOpenDeeplink: (l) => subscribe('desktop:navigation:open-deeplink', l),
+    },
+    offline: {
+      setSyncConfig: (config) => send('desktop:offline:sync-config', config),
+      notifyTracksAvailabilityUpdated: () => send('desktop:offline:tracks-availability-updated'),
+      notifyRepositoryMetaUpdated: () => send('desktop:offline:repository-meta-updated'),
+      onRefreshTracksAvailability: (l) => subscribe('desktop:offline:refresh-tracks-availability', l),
+      onRefreshRepositoryMeta: (l) => subscribe('desktop:offline:refresh-repository-meta', l),
+    },
+    files: {
+      savePng: (defaultPath, buffer) => send('desktop:files:save-png', { defaultPath, buffer }),
+    },
+  };
+
+  Object.defineProperty(window, 'musicDesktop', {
+    value: bridge,
+    writable: false,
+    configurable: false,
+  });
+
+  Object.defineProperty(window, 'musicDesktopCommon', {
+    value: {
+      window: {
+        close: () => send('desktop:common:window:close'),
+      },
+    },
+    writable: false,
+    configurable: false,
+  });
+
+  // --- Frameless window dragging ---
+  function isInteractiveTarget(el) {
+    if (!el || !el.closest) return false;
+    return !!el.closest(
+      'button, a, input, textarea, select, label, [role="button"], [role="link"], [contenteditable="true"], #ym-mod-drawer, #ym-banner-bar'
+    );
+  }
+
+  function isInDragRegion(e) {
+    if (isInteractiveTarget(e.target)) return false;
+    if (e.clientY <= 40) return true;
+    let node = e.target;
+    while (node && node !== document.body) {
+      try {
+        const style = window.getComputedStyle(node);
+        const region = style.getPropertyValue('-webkit-app-region') || style.webkitAppRegion;
+        if (region === 'no-drag') return false;
+        if (region === 'drag') return true;
+      } catch (_) {}
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.detail > 1) return;
+    if (isInDragRegion(e)) send('desktop:window:drag');
+  });
+
+  document.addEventListener('dblclick', (e) => {
+    if (e.button !== 0) return;
+    if (isInDragRegion(e)) send('desktop:window:maximize');
+  });
+
+  // --- Intercept fetch to know current playing trackId ---
+  const origFetch = window.fetch ? window.fetch.bind(window) : null;
+  if (origFetch) {
+    window.fetch = function (input, init) {
+      try {
+        const urlStr = typeof input === 'string' ? input : input && input.url ? input.url : '';
+        if (urlStr.includes('get-file-info')) {
+          const u = new URL(urlStr, window.location.origin);
+          const tid = u.searchParams.get('trackId');
+          if (tid) trackState.trackId = tid.split(':')[0];
+        } else {
+          const m = urlStr.match(/\/tracks\/(\d+)(?:\/download-info)?/);
+          if (m && urlStr.includes('download-info')) trackState.trackId = m[1];
+        }
+      } catch (_) {}
+      return origFetch(input, init);
+    };
+  }
+
+  // --- Hook MediaSession for accurate title, artist, cover, position, duration ---
+  if (navigator.mediaSession) {
+    const origSetPos = navigator.mediaSession.setPositionState
+      ? navigator.mediaSession.setPositionState.bind(navigator.mediaSession)
+      : null;
+    if (origSetPos) {
+      navigator.mediaSession.setPositionState = function (state) {
+        if (state && typeof state.duration === 'number' && isFinite(state.duration)) {
+          trackState.duration = state.duration;
+          trackState.position = typeof state.position === 'number' ? state.position : 0;
+          trackState.posUpdatedAt = Date.now();
+          scheduleDiscordSync(true);
+        }
+        return origSetPos(state);
+      };
+    }
+    try {
+      const desc = Object.getOwnPropertyDescriptor(MediaSession.prototype, 'metadata');
+      if (desc && desc.set && desc.get) {
+        Object.defineProperty(navigator.mediaSession, 'metadata', {
+          configurable: true,
+          get() { return desc.get.call(this); },
+          set(val) {
+            desc.set.call(this, val);
+            scheduleDiscordSync(true);
+          },
+        });
+      }
+    } catch (_) {}
+  }
+
+  function readMediaSessionMetadata() {
+    try {
+      const ms = navigator.mediaSession;
+      if (ms && ms.metadata) {
+        const m = ms.metadata;
+        if (m.title) trackState.title = m.title;
+        if (m.artist) trackState.artist = m.artist;
+        if (Array.isArray(m.artwork) && m.artwork.length > 0) {
+          const best = m.artwork[m.artwork.length - 1];
+          if (best && best.src) {
+            trackState.coverUrl = best.src.replace(/\/\d+x\d+$/, '/400x400');
+          }
+        }
+        if (ms.playbackState === 'playing') trackState.isPlaying = true;
+        else if (ms.playbackState === 'paused') trackState.isPlaying = false;
+      }
+    } catch (_) {}
+  }
+
+  // --- Mods Config ---
+  const MODS_STORAGE_KEY = 'ym_rust_mods_v2';
+  const DEFAULT_DISCORD_APP_ID = '1124055337234858005';
+
+  function loadModsConfig() {
+    const defaults = {
+      downloadScope: 'current',
+      downloadQuality: 'max',
+      downloadDir: '',
+      snowEnabled: false,
+      snowCount: 65,
+      snowSpeed: 1.0,
+      discordEnabled: true,
+      discordClientId: DEFAULT_DISCORD_APP_ID,
+      discordShowPaused: false,
+      discordShowTimestamps: true,
+      hidePromo: false,
+      customCss: '',
+      bannersEnabled: true,
+      bannerApiUrl: 'http://localhost:3456',
+      githubRepo: 'artem/yandex-music-rust',
+    };
+    try {
+      const raw = window.localStorage.getItem(MODS_STORAGE_KEY);
+      if (raw) return { ...defaults, ...JSON.parse(raw) };
+    } catch (_) {}
+    return defaults;
+  }
+
+  function saveModsConfig(cfg) {
+    try {
+      window.localStorage.setItem(MODS_STORAGE_KEY, JSON.stringify(cfg));
+    } catch (_) {}
+    applyMods(cfg);
+  }
+
+  function applyMods(cfg) {
+    let styleEl = document.getElementById('ym-rust-mods-style');
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = 'ym-rust-mods-style';
+      document.head.appendChild(styleEl);
+    }
+    const rules = [];
+    if (cfg.hidePromo) {
+      rules.push(
+        '[class*="Paywall"], [class*="PlusBadge"], [class*="PromoBanner"], [class*="DonationBanner"] { display: none !important; }'
+      );
+    }
+    if (cfg.customCss && cfg.customCss.trim()) {
+      rules.push(cfg.customCss);
+    }
+    styleEl.textContent = rules.join('\n');
+    updateSnowEffect(cfg);
+  }
+
+  // --- Discord RPC Sync ---
+  let discordConnected = false;
+  let discordSyncTimer = null;
+  let lastMetaSig = '';
+
+  subscribe('desktop:discord:status', (st) => {
+    discordConnected = !!(st && st.connected);
+    updateDiscordStatusUi();
+  });
+
+  function updateDiscordStatusUi() {
+    const cfg = loadModsConfig();
+    const pill = document.getElementById('ym-mod-status-pill');
+    const detail = document.getElementById('ym-discord-status-text');
+    let text = 'Выкл';
+    let color = 'rgba(255,255,255,0.45)';
+    if (cfg.discordEnabled) {
+      if (discordConnected) {
+        text = 'Discord OK';
+        color = '#4ade80';
+      } else {
+        text = 'Discord нет';
+        color = '#fbbf24';
+      }
+    }
+    if (pill) {
+      pill.textContent = text;
+      pill.style.color = color;
+    }
+    if (detail) {
+      detail.textContent = cfg.discordEnabled
+        ? discordConnected
+          ? 'Подключено к Discord'
+          : 'Discord не запущен или не отвечает'
+        : 'Интеграция отключена';
+      detail.style.color = color;
+    }
+  }
+
+  function pushDiscordState() {
+    const cfg = loadModsConfig();
+    readMediaSessionMetadata();
+    let pos = trackState.position;
+    if (trackState.isPlaying && trackState.duration > 0) {
+      const dt = (Date.now() - trackState.posUpdatedAt) / 1000;
+      pos = Math.min(trackState.duration, pos + Math.max(0, dt));
+    }
+    lastMetaSig = `${trackState.title}|${trackState.artist}|${trackState.coverUrl}|${trackState.isPlaying}|${Math.round(trackState.duration)}`;
+    send('desktop:discord:update', {
+      enabled: !!cfg.discordEnabled,
+      clientId: cfg.discordClientId || DEFAULT_DISCORD_APP_ID,
+      title: trackState.title,
+      artist: trackState.artist,
+      coverUrl: trackState.coverUrl || null,
+      position: pos,
+      duration: trackState.duration,
+      isPlaying: trackState.isPlaying,
+      showWhenPaused: !!cfg.discordShowPaused,
+      showTimestamps: !!cfg.discordShowTimestamps,
+    });
+  }
+
+  function scheduleDiscordSync(immediate) {
+    if (immediate) {
+      if (discordSyncTimer) clearTimeout(discordSyncTimer);
+      discordSyncTimer = setTimeout(pushDiscordState, 35);
+    }
+  }
+
+  // --- Falling Snow Canvas Effect ---
+  let snowRaf = null;
+  let snowFlakes = [];
+
+  function updateSnowEffect(cfg) {
+    let canvas = document.getElementById('ym-snow-canvas');
+    if (!cfg.snowEnabled) {
+      if (snowRaf) {
+        cancelAnimationFrame(snowRaf);
+        snowRaf = null;
+      }
+      if (canvas) canvas.remove();
+      return;
+    }
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      canvas.id = 'ym-snow-canvas';
+      canvas.style.cssText =
+        'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:999990;';
+      document.body.appendChild(canvas);
+    }
+    const ctx = canvas.getContext('2d');
+    const resize = () => {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    };
+    resize();
+
+    const targetCount = Math.max(15, Math.min(180, Number(cfg.snowCount) || 65));
+    if (snowFlakes.length !== targetCount) {
+      snowFlakes = Array.from({ length: targetCount }, () => ({
+        x: Math.random() * window.innerWidth,
+        y: Math.random() * window.innerHeight,
+        r: 1.2 + Math.random() * 2.6,
+        vy: 0.4 + Math.random() * 1.1,
+        vx: (Math.random() - 0.5) * 0.5,
+        alpha: 0.25 + Math.random() * 0.55,
+      }));
+    }
+
+    if (snowRaf) cancelAnimationFrame(snowRaf);
+    const speedMul = Math.max(0.3, Math.min(3.0, Number(cfg.snowSpeed) || 1.0));
+
+    function frame() {
+      if (!document.getElementById('ym-snow-canvas')) return;
+      if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) resize();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (const f of snowFlakes) {
+        f.y += f.vy * speedMul;
+        f.x += f.vx * speedMul + Math.sin(f.y * 0.015) * 0.25;
+        if (f.y > canvas.height + 5) {
+          f.y = -5;
+          f.x = Math.random() * canvas.width;
+        }
+        if (f.x < -5) f.x = canvas.width + 5;
+        if (f.x > canvas.width + 5) f.x = -5;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,255,255,${f.alpha})`;
+        ctx.fill();
+      }
+      snowRaf = requestAnimationFrame(frame);
+    }
+    snowRaf = requestAnimationFrame(frame);
+  }
+
+  // --- Minimal MD5 for Yandex Music download-info signing ---
+  function md5(str) {
+    function cmn(q, a, b, x, s, t) {
+      a = (a + q + x + t) | 0;
+      return (((a << s) | (a >>> (32 - s))) + b) | 0;
+    }
+    function ff(a, b, c, d, x, s, t) { return cmn((b & c) | (~b & d), a, b, x, s, t); }
+    function gg(a, b, c, d, x, s, t) { return cmn((b & d) | (c & ~d), a, b, x, s, t); }
+    function hh(a, b, c, d, x, s, t) { return cmn(b ^ c ^ d, a, b, x, s, t); }
+    function ii(a, b, c, d, x, s, t) { return cmn(c ^ (b | ~d), a, b, x, s, t); }
+    const bytes = new TextEncoder().encode(str);
+    const n = bytes.length;
+    const words = [];
+    for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << ((i % 4) * 8);
+    words[n >> 2] |= 0x80 << ((n % 4) * 8);
+    const len = (((n + 8) >> 6) + 1) * 16;
+    while (words.length < len) words.push(0);
+    words[len - 2] = (n * 8) & 0xffffffff;
+    words[len - 1] = Math.floor((n * 8) / 0x100000000);
+    let a = 1732584193, b = -271733879, c = -1732584194, d = 271733878;
+    for (let i = 0; i < words.length; i += 16) {
+      const oa = a, ob = b, oc = c, od = d;
+      const w = words;
+      a = ff(a, b, c, d, w[i+0]|0, 7, -680876936); d = ff(d, a, b, c, w[i+1]|0, 12, -389564586);
+      c = ff(c, d, a, b, w[i+2]|0, 17, 606105819); b = ff(b, c, d, a, w[i+3]|0, 22, -1044525330);
+      a = ff(a, b, c, d, w[i+4]|0, 7, -176418897); d = ff(d, a, b, c, w[i+5]|0, 12, 1200080426);
+      c = ff(c, d, a, b, w[i+6]|0, 17, -1473231341); b = ff(b, c, d, a, w[i+7]|0, 22, -45705983);
+      a = ff(a, b, c, d, w[i+8]|0, 7, 1770035416); d = ff(d, a, b, c, w[i+9]|0, 12, -1958414417);
+      c = ff(c, d, a, b, w[i+10]|0, 17, -42063); b = ff(b, c, d, a, w[i+11]|0, 22, -1990404162);
+      a = ff(a, b, c, d, w[i+12]|0, 7, 1804603682); d = ff(d, a, b, c, w[i+13]|0, 12, -40341101);
+      c = ff(c, d, a, b, w[i+14]|0, 17, -1502002290); b = ff(b, c, d, a, w[i+15]|0, 22, 1236535329);
+      a = gg(a, b, c, d, w[i+1]|0, 5, -165796510); d = gg(d, a, b, c, w[i+6]|0, 9, -1069501632);
+      c = gg(c, d, a, b, w[i+11]|0, 14, 643717713); b = gg(b, c, d, a, w[i+0]|0, 20, -373897302);
+      a = gg(a, b, c, d, w[i+5]|0, 5, -701558691); d = gg(d, a, b, c, w[i+10]|0, 9, 38016083);
+      c = gg(c, d, a, b, w[i+15]|0, 14, -660478335); b = gg(b, c, d, a, w[i+4]|0, 20, -405537848);
+      a = gg(a, b, c, d, w[i+9]|0, 5, 568446438); d = gg(d, a, b, c, w[i+14]|0, 9, -1019803690);
+      c = gg(c, d, a, b, w[i+3]|0, 14, -187363961); b = gg(b, c, d, a, w[i+8]|0, 20, 1163531501);
+      a = gg(a, b, c, d, w[i+13]|0, 5, -1444681467); d = gg(d, a, b, c, w[i+2]|0, 9, -51403784);
+      c = gg(c, d, a, b, w[i+7]|0, 14, 1735328473); b = gg(b, c, d, a, w[i+12]|0, 20, -1926607734);
+      a = hh(a, b, c, d, w[i+5]|0, 4, -378558); d = hh(d, a, b, c, w[i+8]|0, 11, -2022574463);
+      c = hh(c, d, a, b, w[i+11]|0, 16, 1839030562); b = hh(b, c, d, a, w[i+14]|0, 23, -35309556);
+      a = hh(a, b, c, d, w[i+1]|0, 4, -1530992060); d = hh(d, a, b, c, w[i+4]|0, 11, 1272893353);
+      c = hh(c, d, a, b, w[i+7]|0, 16, -155497632); b = hh(b, c, d, a, w[i+10]|0, 23, -1094730640);
+      a = hh(a, b, c, d, w[i+13]|0, 4, 681279174); d = hh(d, a, b, c, w[i+0]|0, 11, -358537222);
+      c = hh(c, d, a, b, w[i+3]|0, 16, -722521979); b = hh(b, c, d, a, w[i+6]|0, 23, 76029189);
+      a = hh(a, b, c, d, w[i+9]|0, 4, -640364487); d = hh(d, a, b, c, w[i+12]|0, 11, -421815835);
+      c = hh(c, d, a, b, w[i+15]|0, 16, 530742520); b = hh(b, c, d, a, w[i+2]|0, 23, -995338651);
+      a = ii(a, b, c, d, w[i+0]|0, 6, -198630844); d = ii(d, a, b, c, w[i+7]|0, 10, 1126891415);
+      c = ii(c, d, a, b, w[i+14]|0, 15, -1416354905); b = ii(b, c, d, a, w[i+5]|0, 21, -57434055);
+      a = ii(a, b, c, d, w[i+12]|0, 6, 1700485571); d = ii(d, a, b, c, w[i+3]|0, 10, -1894986606);
+      c = ii(c, d, a, b, w[i+10]|0, 15, -1051523); b = ii(b, c, d, a, w[i+1]|0, 21, -2054922799);
+      a = ii(a, b, c, d, w[i+8]|0, 6, 1873313359); d = ii(d, a, b, c, w[i+15]|0, 10, -30611744);
+      c = ii(c, d, a, b, w[i+6]|0, 15, -1560198380); b = ii(b, c, d, a, w[i+13]|0, 21, 1309151649);
+      a = ii(a, b, c, d, w[i+4]|0, 6, -145523070); d = ii(d, a, b, c, w[i+11]|0, 10, -1120210379);
+      c = ii(c, d, a, b, w[i+2]|0, 15, 718787259); b = ii(b, c, d, a, w[i+9]|0, 21, -343485551);
+      a = (a + oa) | 0; b = (b + ob) | 0; c = (c + oc) | 0; d = (d + od) | 0;
+    }
+    return [a, b, c, d]
+      .map((x) => {
+        let s = '';
+        for (let j = 0; j < 4; j++) s += ((x >> (j * 8)) & 0xff).toString(16).padStart(2, '0');
+        return s;
+      })
+      .join('');
+  }
+
+  function getOAuthToken() {
+    try {
+      const raw = window.localStorage.getItem('oauth');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.value ? parsed.value : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function ymApi(path, method = 'GET', body = null) {
+    const token = getOAuthToken();
+    if (!token) throw new Error('Не найден OAuth токен — войдите в аккаунт');
+    const headers = {
+      Authorization: `OAuth ${token}`,
+      'X-Yandex-Music-Client': 'YandexMusicDesktopAppWindows/5.131.0',
+    };
+    const opts = { method, headers };
+    if (body) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      opts.body = body;
+    }
+    const resp = await origFetch(`https://api.music.yandex.net${path}`, opts);
+    if (!resp.ok) throw new Error(`API HTTP ${resp.status}`);
+    return resp.json();
+  }
+
+  async function resolveTrackDownloadUrl(trackId, quality) {
+    const infoResp = await ymApi(`/tracks/${trackId}/download-info`);
+    const list = (infoResp.result || []).filter((x) => !x.preview && x.codec === 'mp3');
+    if (!list.length) throw new Error('Нет доступных ссылок для скачивания');
+    list.sort((a, b) => (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0));
+    let chosen = list[0];
+    if (quality === '192') {
+      chosen = list.find((x) => x.bitrateInKbps <= 192) || list[list.length - 1];
+    } else if (quality === '128') {
+      chosen = list[list.length - 1];
+    }
+    const xmlResp = await origFetch(`${chosen.downloadInfoUrl}&format=json`);
+    const data = await xmlResp.json();
+    const sign = md5('XGRlBW9FXlekgbPrRHuSiA' + data.path.slice(1) + data.s);
+    return {
+      url: `https://${data.host}/get-mp3/${sign}/${data.ts}${data.path}`,
+      ext: chosen.codec || 'mp3',
+    };
+  }
+
+  async function getTracksFromCurrentPage() {
+    const url = new URL(window.location.href);
+    const p = url.pathname;
+    const sp = url.searchParams;
+
+    if (p.includes('/album') && sp.get('albumId')) {
+      const data = await ymApi(`/albums/${sp.get('albumId')}/with-tracks`);
+      const vols = data.result?.volumes || [];
+      return vols.flat();
+    }
+    if (p.includes('/playlist')) {
+      const owner = sp.get('owner');
+      const kinds = sp.get('kinds');
+      if (owner && kinds) {
+        const data = await ymApi(`/users/${encodeURIComponent(owner)}/playlists/${kinds}`);
+        return (data.result?.tracks || []).map((t) => t.track || t);
+      }
+      const uuid = sp.get('playlistUuid');
+      if (uuid) {
+        const data = await ymApi(`/playlist/${encodeURIComponent(uuid)}`);
+        return (data.result?.tracks || []).map((t) => t.track || t);
+      }
+    }
+    if (p.includes('/artist') && sp.get('artistId')) {
+      const data = await ymApi(`/artists/${sp.get('artistId')}/tracks?page-size=50`);
+      return data.result?.tracks || [];
+    }
+    return null;
+  }
+
+  // --- Left Drawer Mod Panel UI ---
+  function ensureModPanelStyles() {
+    if (document.getElementById('ym-mod-panel-base-css')) return;
+    const style = document.createElement('style');
+    style.id = 'ym-mod-panel-base-css';
+    style.textContent = `
+      #ym-mod-panel-wrap {
+        padding: 4px 12px 6px 12px;
+        width: 100%;
+        box-sizing: border-box;
+        flex-shrink: 0;
+      }
+      #ym-mod-panel-btn {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 12px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.04);
+        color: rgba(255, 255, 255, 0.9);
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        box-sizing: border-box;
+        text-align: left;
+      }
+      #ym-mod-panel-btn:hover {
+        background: rgba(255, 219, 77, 0.14);
+        border-color: rgba(255, 219, 77, 0.45);
+        color: #ffdb4d;
+      }
+      #ym-mod-panel-btn svg { width: 20px; height: 20px; flex-shrink: 0; }
+      #ym-mod-panel-wrap.ym-collapsed { padding: 4px 8px 6px 8px; }
+      #ym-mod-panel-wrap.ym-collapsed #ym-mod-panel-btn { justify-content: center; padding: 10px 0; }
+      #ym-mod-panel-wrap.ym-collapsed .ym-mod-label { display: none; }
+
+      #ym-mod-drawer-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 999995;
+        background: rgba(0, 0, 0, 0.48);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.2s ease;
+      }
+      #ym-mod-drawer-backdrop.open {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      #ym-mod-drawer {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: 348px;
+        max-width: 92vw;
+        z-index: 999996;
+        background: #0d0d0f;
+        color: #f4f4f5;
+        border-right: 1px solid rgba(255, 255, 255, 0.08);
+        box-shadow: 12px 0 40px rgba(0, 0, 0, 0.65);
+        display: flex;
+        flex-direction: column;
+        transform: translateX(-100%);
+        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+        font-family: inherit;
+        box-sizing: border-box;
+      }
+      #ym-mod-drawer.open { transform: translateX(0); }
+
+      .ym-drawer-head {
+        margin: 12px 12px 8px;
+        padding: 10px 12px;
+        background: #141417;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 14px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .ym-drawer-logo {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: #09090b;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .ym-drawer-brand {
+        line-height: 1.15;
+        font-weight: 700;
+        font-size: 13px;
+        color: #fff;
+      }
+      .ym-drawer-ver {
+        font-size: 11px;
+        color: rgba(255, 255, 255, 0.5);
+        margin-left: 2px;
+      }
+      .ym-drawer-pill {
+        margin-left: auto;
+        padding: 5px 10px;
+        border-radius: 9px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: #1b1b1f;
+        font-size: 11px;
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.65);
+        white-space: nowrap;
+      }
+      .ym-drawer-upd-btn {
+        padding: 5px 10px;
+        border-radius: 9px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #1b1b1f;
+        color: #f4f4f5;
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .ym-drawer-upd-btn:hover { background: #27272d; }
+      .ym-drawer-upd-btn.has-update {
+        background: #ffdb4d;
+        color: #111;
+        border-color: #ffdb4d;
+      }
+      .ym-drawer-upd-btn.has-update:hover { background: #ffe374; }
+      .ym-drawer-discord-btn {
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        border: 1px solid rgba(88, 101, 242, 0.4);
+        background: rgba(88, 101, 242, 0.16);
+        color: #5865f2;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .ym-drawer-discord-btn:hover { background: rgba(88, 101, 242, 0.28); }
+
+      .ym-drawer-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 4px 12px 12px;
+      }
+      .ym-drawer-body::-webkit-scrollbar { width: 5px; }
+      .ym-drawer-body::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.15);
+        border-radius: 99px;
+      }
+
+      .ym-acc {
+        background: #141417;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 14px;
+        margin-bottom: 10px;
+        overflow: hidden;
+      }
+      .ym-acc-head {
+        width: 100%;
+        padding: 13px 14px;
+        background: transparent;
+        border: none;
+        color: #f4f4f5;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        text-align: left;
+      }
+      .ym-acc-head:hover { background: rgba(255, 255, 255, 0.03); }
+      .ym-acc-chev {
+        margin-left: auto;
+        width: 16px;
+        height: 16px;
+        opacity: 0.65;
+        transition: transform 0.18s ease;
+      }
+      .ym-acc.open .ym-acc-chev { transform: rotate(180deg); }
+      .ym-acc-content {
+        display: none;
+        padding: 2px 14px 14px;
+      }
+      .ym-acc.open .ym-acc-content { display: block; }
+
+      .ym-field-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .ym-field-label {
+        font-size: 13px;
+        color: rgba(255, 255, 255, 0.82);
+        font-weight: 500;
+      }
+      .ym-select, .ym-input {
+        background: #1c1c21;
+        color: #f4f4f5;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 10px;
+        padding: 7px 10px;
+        font-family: inherit;
+        font-size: 13px;
+        outline: none;
+        box-sizing: border-box;
+      }
+      .ym-select { width: 185px; cursor: pointer; }
+      .ym-input { width: 100%; }
+      .ym-select:focus, .ym-input:focus { border-color: rgba(255, 219, 77, 0.55); }
+
+      .ym-path-row {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .ym-icon-btn {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #1c1c21;
+        color: #e4e4e7;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .ym-icon-btn:hover { background: #27272d; }
+
+      .ym-gold-btn {
+        width: 100%;
+        padding: 10px 14px;
+        border-radius: 10px;
+        border: none;
+        background: #a38728;
+        color: #0b0b0d;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: background 0.15s ease;
+      }
+      .ym-gold-btn:hover { background: #c2a132; }
+      .ym-gold-btn:disabled { opacity: 0.55; cursor: wait; }
+
+      .ym-info-box {
+        margin-top: 10px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.02);
+        display: flex;
+        gap: 8px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: rgba(255, 255, 255, 0.65);
+      }
+
+      .ym-toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 0;
+        cursor: pointer;
+        font-size: 13px;
+      }
+      .ym-toggle-row input[type="checkbox"] {
+        width: 17px;
+        height: 17px;
+        accent-color: #ffdb4d;
+        cursor: pointer;
+      }
+
+      .ym-small-btn {
+        padding: 8px 12px;
+        border-radius: 9px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #1c1c21;
+        color: #f4f4f5;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .ym-small-btn:hover { background: #27272d; }
+
+      .ym-status-line {
+        font-size: 12px;
+        color: rgba(255, 255, 255, 0.7);
+        margin-top: 8px;
+        min-height: 16px;
+        word-break: break-word;
+      }
+
+      .ym-drawer-foot {
+        padding: 10px 12px 12px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        display: flex;
+        justify-content: flex-end;
+      }
+      .ym-back-btn {
+        min-width: 130px;
+        padding: 9px 18px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: #18181c;
+        color: #f4f4f5;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .ym-back-btn:hover { background: #24242a; }
+
+      /* Bottom Banner Bar */
+      #ym-banner-bar {
+        position: fixed;
+        bottom: 12px;
+        left: 268px;
+        right: 92px;
+        max-width: 540px;
+        margin: 0 auto;
+        z-index: 999980;
+        height: 54px;
+        border-radius: 14px;
+        background: rgba(18, 18, 22, 0.88);
+        backdrop-filter: blur(14px);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 0 14px;
+        cursor: pointer;
+        transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+        box-sizing: border-box;
+        overflow: hidden;
+      }
+      #ym-banner-bar:hover {
+        border-color: rgba(255, 219, 77, 0.45);
+        background: rgba(24, 24, 30, 0.94);
+        transform: translateY(-1px);
+      }
+      #ym-banner-bar.ym-banner-compact {
+        left: 92px;
+      }
+      .ym-banner-img {
+        width: 38px;
+        height: 38px;
+        border-radius: 9px;
+        object-fit: cover;
+        flex-shrink: 0;
+      }
+      .ym-banner-badge {
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #fff;
+        flex-shrink: 0;
+      }
+      .ym-banner-text {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+      }
+      .ym-banner-title {
+        font-size: 13px;
+        font-weight: 700;
+        color: #fff;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .ym-banner-sub {
+        font-size: 11.5px;
+        color: rgba(255, 255, 255, 0.65);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .ym-banner-cta {
+        padding: 6px 14px;
+        border-radius: 9px;
+        font-size: 12px;
+        font-weight: 700;
+        color: #111;
+        background: #ffdb4d;
+        flex-shrink: 0;
+      }
+      .ym-banner-dots {
+        display: flex;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+      .ym-banner-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.25);
+        border: none;
+        padding: 0;
+        cursor: pointer;
+      }
+      .ym-banner-dot.active {
+        background: #ffdb4d;
+        width: 14px;
+        border-radius: 99px;
+      }
+      .ym-banner-close {
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        border: none;
+        background: rgba(255, 255, 255, 0.06);
+        color: rgba(255, 255, 255, 0.6);
+        font-size: 14px;
+        cursor: pointer;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .ym-banner-close:hover {
+        background: rgba(255, 255, 255, 0.14);
+        color: #fff;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function closeModDrawer() {
+    document.getElementById('ym-mod-drawer')?.classList.remove('open');
+    document.getElementById('ym-mod-drawer-backdrop')?.classList.remove('open');
+  }
+
+  async function openModDrawer() {
+    ensureModPanelStyles();
+    let cfg = loadModsConfig();
+    if (!cfg.downloadDir) {
+      const defDir = await invoke('desktop:mod:get-default-dir');
+      if (defDir) {
+        cfg.downloadDir = defDir;
+        saveModsConfig(cfg);
+      }
+    }
+
+    let backdrop = document.getElementById('ym-mod-drawer-backdrop');
+    let drawer = document.getElementById('ym-mod-drawer');
+    if (!drawer) {
+      backdrop = document.createElement('div');
+      backdrop.id = 'ym-mod-drawer-backdrop';
+      backdrop.addEventListener('click', closeModDrawer);
+      document.body.appendChild(backdrop);
+
+      drawer = document.createElement('aside');
+      drawer.id = 'ym-mod-drawer';
+      drawer.innerHTML = `
+        <div class="ym-drawer-head">
+          <div class="ym-drawer-logo">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="#ffdb4d">
+              <path d="M12 2l2.1 6.4L20 6l-3.8 5.2L22 14l-6.6.8L17 21l-5-4.3L7 21l1.6-6.2L2 14l5.8-2.8L4 6l5.9 2.4z"/>
+            </svg>
+          </div>
+          <div class="ym-drawer-brand">Яндекс<br/>Музыка</div>
+          <span class="ym-drawer-ver">v${runtime.version}</span>
+          <span class="ym-drawer-pill" id="ym-mod-status-pill">Проверка...</span>
+          <button class="ym-drawer-upd-btn" id="ym-head-upd-btn" type="button" title="Проверить обновления">Обновить</button>
+          <button class="ym-drawer-discord-btn" id="ym-head-discord-btn" title="Интеграция с Discord">
+            <svg width="18" height="14" viewBox="0 0 127.14 96.36" fill="currentColor">
+              <path d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83A97.68,97.68,0,0,0,49,6.83,72.37,72.37,0,0,0,45.64,0,105.89,105.89,0,0,0,19.39,8.09C2.79,32.65-1.71,56.6.54,80.21h0A105.73,105.73,0,0,0,32.71,96.36,77.7,77.7,0,0,0,39.6,85.25a68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1A105.25,105.25,0,0,0,126.6,80.22h0C129.24,52.84,122.09,29.11,107.7,8.07ZM42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,46,53.89,53,48.84,65.69,42.45,65.69Zm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,46,96.12,53,91.08,65.69,84.69,65.69Z"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="ym-drawer-body">
+          <!-- 1. Скачать треки -->
+          <div class="ym-acc open" data-acc="download">
+            <button class="ym-acc-head" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Скачать треки</span>
+              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="ym-acc-content">
+              <div class="ym-field-row">
+                <span class="ym-field-label">Скачать</span>
+                <select class="ym-select" id="ym-dl-scope">
+                  <option value="current">Текущий трек</option>
+                  <option value="page">Всю открытую страницу</option>
+                </select>
+              </div>
+              <div class="ym-field-row">
+                <span class="ym-field-label">Качество</span>
+                <select class="ym-select" id="ym-dl-quality">
+                  <option value="max">Максимальное</option>
+                  <option value="192">Среднее (192 kbps)</option>
+                  <option value="128">Эконом (128 kbps)</option>
+                </select>
+              </div>
+              <div class="ym-path-row">
+                <input class="ym-input" id="ym-dl-dir" type="text" placeholder="Папка сохранения..." />
+                <button class="ym-icon-btn" id="ym-dl-pick" title="Выбрать папку">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                </button>
+                <button class="ym-icon-btn" id="ym-dl-open" title="Открыть папку">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v2H2V6z"/><path d="M2 10h20l-2 9a2 2 0 0 1-2 1H6a2 2 0 0 1-2-1l-2-9z"/></svg>
+                </button>
+              </div>
+              <button class="ym-gold-btn" id="ym-dl-start" type="button">Скачать</button>
+              <div class="ym-status-line" id="ym-dl-status"></div>
+              <div class="ym-info-box">
+                <span style="flex-shrink:0;">ⓘ</span>
+                <span>Для загрузки всех треков артиста, плейлиста или альбома — откройте соответствующую страницу</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Падающий снежок -->
+          <div class="ym-acc" data-acc="snow">
+            <button class="ym-acc-head" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/><line x1="19.07" y1="4.93" x2="4.93" y2="19.07"/></svg>
+              <span>Падающий снежок</span>
+              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="ym-acc-content">
+              <label class="ym-toggle-row">
+                <span>Включить снежок</span>
+                <input type="checkbox" id="ym-snow-enabled" />
+              </label>
+              <div class="ym-field-row" style="margin-top:6px;">
+                <span class="ym-field-label">Снежинок: <b id="ym-snow-count-val">65</b></span>
+                <input type="range" id="ym-snow-count" min="15" max="160" value="65" style="width:140px;accent-color:#ffdb4d;" />
+              </div>
+              <div class="ym-field-row">
+                <span class="ym-field-label">Скорость: <b id="ym-snow-speed-val">1.0</b></span>
+                <input type="range" id="ym-snow-speed" min="0.4" max="2.5" step="0.1" value="1.0" style="width:140px;accent-color:#ffdb4d;" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. Интеграция с Discord -->
+          <div class="ym-acc" data-acc="discord">
+            <button class="ym-acc-head" type="button">
+              <svg width="18" height="14" viewBox="0 0 127.14 96.36" fill="#5865f2"><path d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83A97.68,97.68,0,0,0,49,6.83,72.37,72.37,0,0,0,45.64,0,105.89,105.89,0,0,0,19.39,8.09C2.79,32.65-1.71,56.6.54,80.21h0A105.73,105.73,0,0,0,32.71,96.36,77.7,77.7,0,0,0,39.6,85.25a68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1A105.25,105.25,0,0,0,126.6,80.22h0C129.24,52.84,122.09,29.11,107.7,8.07ZM42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,46,53.89,53,48.84,65.69,42.45,65.69Zm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,46,96.12,53,91.08,65.69,84.69,65.69Z"/></svg>
+              <span>Интеграция с Discord</span>
+              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="ym-acc-content">
+              <div class="ym-status-line" id="ym-discord-status-text" style="margin-top:0;margin-bottom:6px;"></div>
+              <label class="ym-toggle-row">
+                <span>Включить Discord Rich Presence</span>
+                <input type="checkbox" id="ym-dc-enabled" />
+              </label>
+              <label class="ym-toggle-row">
+                <span>Показывать прогресс трека</span>
+                <input type="checkbox" id="ym-dc-ts" />
+              </label>
+              <label class="ym-toggle-row">
+                <span>Показывать на паузе</span>
+                <input type="checkbox" id="ym-dc-paused" />
+              </label>
+              <div style="margin-top:8px;">
+                <div class="ym-field-label" style="margin-bottom:4px;font-size:12px;">Application ID (по умолчанию Яндекс Музыка)</div>
+                <input class="ym-input" id="ym-dc-appid" type="text" placeholder="1124055337234858005" />
+              </div>
+              <button class="ym-small-btn" id="ym-dc-reconnect" style="margin-top:10px;width:100%;">Обновить / Переподключить</button>
+            </div>
+          </div>
+
+          <!-- 4. Перенести треки из плейлиста -->
+          <div class="ym-acc" data-acc="transfer">
+            <button class="ym-acc-head" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+              <span>Перенести треки из плейлиста</span>
+              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="ym-acc-content">
+              <div class="ym-field-label" style="font-size:12px;margin-bottom:8px;opacity:0.75;">
+                Откройте любой плейлист или альбом и добавьте все его треки в «Мне нравится» одним нажатием.
+              </div>
+              <button class="ym-gold-btn" id="ym-transfer-likes" type="button">Добавить треки в «Мне нравится»</button>
+              <div class="ym-status-line" id="ym-transfer-status"></div>
+            </div>
+          </div>
+
+          <!-- 5. API Баннеров и Обновления (GitHub) -->
+          <div class="ym-acc" data-acc="banners">
+            <button class="ym-acc-head" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="7" y1="15" x2="17" y2="15"/><line x1="7" y1="10" x2="12" y2="10"/></svg>
+              <span>Обновления (GitHub) и Баннеры</span>
+              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="ym-acc-content">
+              <div style="margin-bottom:10px;">
+                <div class="ym-field-label" style="margin-bottom:4px;font-size:12px;">GitHub репозиторий (owner/repo) для обновлений</div>
+                <input class="ym-input" id="ym-gh-repo" type="text" placeholder="owner/yandex-music-rust" />
+                <div style="display:flex;gap:6px;margin-top:6px;">
+                  <button class="ym-small-btn" id="ym-gh-check" style="flex:1;">Проверить GitHub</button>
+                  <button class="ym-small-btn" id="ym-gh-open">Релизы</button>
+                </div>
+                <div class="ym-status-line" id="ym-gh-status"></div>
+              </div>
+              <hr style="border:none;border-top:1px solid rgba(255,255,255,0.08);margin:10px 0;" />
+              <label class="ym-toggle-row">
+                <span>Показывать баннер внизу</span>
+                <input type="checkbox" id="ym-bn-enabled" />
+              </label>
+              <div style="margin-top:6px;">
+                <div class="ym-field-label" style="margin-bottom:4px;font-size:12px;">URL сервера Banner API</div>
+                <input class="ym-input" id="ym-bn-api" type="text" placeholder="http://localhost:3456" />
+              </div>
+              <div style="display:flex;gap:6px;margin-top:10px;">
+                <button class="ym-small-btn" id="ym-bn-refresh" style="flex:1;">Обновить баннеры</button>
+                <button class="ym-small-btn" id="ym-bn-admin">Админка</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6. Инструменты и Custom CSS -->
+          <div class="ym-acc" data-acc="tools">
+            <button class="ym-acc-head" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>Инструменты и CSS</span>
+              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="ym-acc-content">
+              <label class="ym-toggle-row">
+                <span>Скрыть промо-баннеры</span>
+                <input type="checkbox" id="ym-hide-promo" />
+              </label>
+              <textarea id="ym-custom-css" class="ym-input" style="min-height:74px;margin-top:6px;font-family:Consolas,monospace;font-size:12px;" placeholder="/* Custom CSS */"></textarea>
+              <div style="display:flex;gap:6px;margin-top:8px;">
+                <button class="ym-small-btn" id="ym-save-css" style="flex:1;">Применить CSS</button>
+                <button class="ym-small-btn" id="ym-open-devtools">DevTools</button>
+                <button class="ym-small-btn" id="ym-reload-app">↻</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ym-drawer-foot">
+          <button class="ym-back-btn" id="ym-drawer-back" type="button">Назад</button>
+        </div>
+      `;
+      document.body.appendChild(drawer);
+
+      // Accordion toggles
+      drawer.querySelectorAll('.ym-acc-head').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          btn.closest('.ym-acc').classList.toggle('open');
+        });
+      });
+
+      document.getElementById('ym-head-discord-btn')?.addEventListener('click', () => {
+        const dcAcc = drawer.querySelector('[data-acc="discord"]');
+        if (dcAcc) {
+          dcAcc.classList.add('open');
+          dcAcc.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+
+      document.getElementById('ym-head-upd-btn')?.addEventListener('click', handleHeaderUpdateClick);
+
+      document.getElementById('ym-drawer-back')?.addEventListener('click', closeModDrawer);
+
+      // Download handlers
+      document.getElementById('ym-dl-scope')?.addEventListener('change', (e) => {
+        const c = loadModsConfig();
+        c.downloadScope = e.target.value;
+        saveModsConfig(c);
+      });
+      document.getElementById('ym-dl-quality')?.addEventListener('change', (e) => {
+        const c = loadModsConfig();
+        c.downloadQuality = e.target.value;
+        saveModsConfig(c);
+      });
+      document.getElementById('ym-dl-dir')?.addEventListener('change', (e) => {
+        const c = loadModsConfig();
+        c.downloadDir = e.target.value;
+        saveModsConfig(c);
+      });
+      document.getElementById('ym-dl-pick')?.addEventListener('click', async () => {
+        const cur = document.getElementById('ym-dl-dir')?.value || '';
+        const picked = await invoke('desktop:mod:pick-folder', cur);
+        if (picked) {
+          const inp = document.getElementById('ym-dl-dir');
+          if (inp) inp.value = picked;
+          const c = loadModsConfig();
+          c.downloadDir = picked;
+          saveModsConfig(c);
+        }
+      });
+      document.getElementById('ym-dl-open')?.addEventListener('click', () => {
+        const dir = document.getElementById('ym-dl-dir')?.value || '';
+        if (dir) send('desktop:mod:open-folder', dir);
+      });
+      document.getElementById('ym-dl-start')?.addEventListener('click', async () => {
+        const btn = document.getElementById('ym-dl-start');
+        const st = document.getElementById('ym-dl-status');
+        const c = loadModsConfig();
+        const dir = document.getElementById('ym-dl-dir')?.value || c.downloadDir;
+        btn.disabled = true;
+        try {
+          let tracks = [];
+          if (c.downloadScope === 'page') {
+            st.textContent = 'Получаем список треков страницы...';
+            const list = await getTracksFromCurrentPage();
+            if (!list || !list.length) {
+              throw new Error('Откройте страницу альбома, плейлиста или артиста');
+            }
+            tracks = list;
+          } else {
+            if (!trackState.trackId) {
+              throw new Error('Включите любой трек, чтобы скачать его');
+            }
+            const info = await ymApi(`/tracks/${trackState.trackId}`);
+            const t = Array.isArray(info.result) ? info.result[0] : null;
+            tracks = [
+              t || {
+                id: trackState.trackId,
+                title: trackState.title || `track_${trackState.trackId}`,
+                artists: trackState.artist ? [{ name: trackState.artist }] : [],
+              },
+            ];
+          }
+
+          let okCount = 0;
+          for (let i = 0; i < tracks.length; i++) {
+            const t = tracks[i];
+            const tid = String(t.id || t.trackId || '').split(':')[0];
+            if (!tid) continue;
+            const artist = (t.artists || []).map((a) => a.name).join(', ') || 'Unknown';
+            const title = t.title || tid;
+            st.textContent = `Скачивание ${i + 1}/${tracks.length}: ${artist} — ${title}`;
+            const { url, ext } = await resolveTrackDownloadUrl(tid, c.downloadQuality);
+            const res = await invoke('desktop:mod:download-url', {
+              url,
+              dir,
+              filename: `${artist} - ${title}.${ext}`,
+            });
+            if (res && res.ok) okCount++;
+          }
+          st.textContent = `Готово! Скачано треков: ${okCount} из ${tracks.length}`;
+        } catch (err) {
+          st.textContent = `Ошибка: ${err.message || err}`;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      // Snow handlers
+      document.getElementById('ym-snow-enabled')?.addEventListener('change', (e) => {
+        const c = loadModsConfig();
+        c.snowEnabled = !!e.target.checked;
+        saveModsConfig(c);
+      });
+      document.getElementById('ym-snow-count')?.addEventListener('input', (e) => {
+        const val = Number(e.target.value);
+        document.getElementById('ym-snow-count-val').textContent = String(val);
+        const c = loadModsConfig();
+        c.snowCount = val;
+        saveModsConfig(c);
+      });
+      document.getElementById('ym-snow-speed')?.addEventListener('input', (e) => {
+        const val = Number(e.target.value);
+        document.getElementById('ym-snow-speed-val').textContent = val.toFixed(1);
+        const c = loadModsConfig();
+        c.snowSpeed = val;
+        saveModsConfig(c);
+      });
+
+      // Discord handlers
+      const saveDiscord = () => {
+        const c = loadModsConfig();
+        c.discordEnabled = !!document.getElementById('ym-dc-enabled')?.checked;
+        c.discordShowTimestamps = !!document.getElementById('ym-dc-ts')?.checked;
+        c.discordShowPaused = !!document.getElementById('ym-dc-paused')?.checked;
+        c.discordClientId =
+          (document.getElementById('ym-dc-appid')?.value || '').trim() || DEFAULT_DISCORD_APP_ID;
+        saveModsConfig(c);
+        pushDiscordState();
+      };
+      document.getElementById('ym-dc-enabled')?.addEventListener('change', saveDiscord);
+      document.getElementById('ym-dc-ts')?.addEventListener('change', saveDiscord);
+      document.getElementById('ym-dc-paused')?.addEventListener('change', saveDiscord);
+      document.getElementById('ym-dc-appid')?.addEventListener('change', saveDiscord);
+      document.getElementById('ym-dc-reconnect')?.addEventListener('click', saveDiscord);
+
+      // Playlist transfer handler
+      document.getElementById('ym-transfer-likes')?.addEventListener('click', async () => {
+        const btn = document.getElementById('ym-transfer-likes');
+        const st = document.getElementById('ym-transfer-status');
+        btn.disabled = true;
+        try {
+          const list = await getTracksFromCurrentPage();
+          if (!list || !list.length) {
+            throw new Error('Откройте страницу альбома, плейлиста или артиста');
+          }
+          const acc = await ymApi('/account/status');
+          const uid = acc.result?.account?.uid;
+          if (!uid) throw new Error('Не удалось определить UID пользователя');
+          const ids = list.map((t) => String(t.id || t.trackId || '').split(':')[0]).filter(Boolean);
+          st.textContent = `Добавляем ${ids.length} треков...`;
+          await ymApi(
+            `/users/${uid}/likes/tracks/add-multiple`,
+            'POST',
+            `track-ids=${encodeURIComponent(ids.join(','))}`
+          );
+          st.textContent = `Готово! Добавлено треков: ${ids.length}`;
+        } catch (err) {
+          st.textContent = `Ошибка: ${err.message || err}`;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      // GitHub Updates & Banner API handlers
+      document.getElementById('ym-gh-repo')?.addEventListener('change', (e) => {
+        const c = loadModsConfig();
+        c.githubRepo = e.target.value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
+        saveModsConfig(c);
+        checkAppUpdate(true);
+      });
+      document.getElementById('ym-gh-check')?.addEventListener('click', () => {
+        checkAppUpdate(true);
+      });
+      document.getElementById('ym-gh-open')?.addEventListener('click', () => {
+        const c = loadModsConfig();
+        const repo = (c.githubRepo || 'artem/yandex-music-rust').trim();
+        send('desktop:open-external', `https://github.com/${repo}/releases`);
+      });
+
+      document.getElementById('ym-bn-enabled')?.addEventListener('change', (e) => {
+        const c = loadModsConfig();
+        c.bannersEnabled = !!e.target.checked;
+        saveModsConfig(c);
+        loadAndRenderBanners();
+      });
+      document.getElementById('ym-bn-api')?.addEventListener('change', (e) => {
+        const c = loadModsConfig();
+        c.bannerApiUrl = e.target.value.trim().replace(/\/+$/, '') || 'http://localhost:3456';
+        saveModsConfig(c);
+        loadAndRenderBanners();
+      });
+      document.getElementById('ym-bn-refresh')?.addEventListener('click', () => {
+        loadAndRenderBanners();
+      });
+      document.getElementById('ym-bn-admin')?.addEventListener('click', () => {
+        const c = loadModsConfig();
+        const base = (c.bannerApiUrl || 'http://localhost:3456').replace(/\/+$/, '');
+        send('desktop:open-external', `${base}/admin`);
+      });
+
+      // Tools & CSS handlers
+      document.getElementById('ym-hide-promo')?.addEventListener('change', (e) => {
+        const c = loadModsConfig();
+        c.hidePromo = !!e.target.checked;
+        saveModsConfig(c);
+      });
+      document.getElementById('ym-save-css')?.addEventListener('click', () => {
+        const c = loadModsConfig();
+        c.customCss = document.getElementById('ym-custom-css')?.value || '';
+        saveModsConfig(c);
+      });
+      document.getElementById('ym-open-devtools')?.addEventListener('click', () => {
+        send('desktop:devtools:open');
+      });
+      document.getElementById('ym-reload-app')?.addEventListener('click', () => {
+        window.location.reload();
+      });
+    }
+
+    // Sync input values with current config
+    cfg = loadModsConfig();
+    document.getElementById('ym-dl-scope').value = cfg.downloadScope;
+    document.getElementById('ym-dl-quality').value = cfg.downloadQuality;
+    document.getElementById('ym-dl-dir').value = cfg.downloadDir || '';
+    document.getElementById('ym-snow-enabled').checked = !!cfg.snowEnabled;
+    document.getElementById('ym-snow-count').value = cfg.snowCount;
+    document.getElementById('ym-snow-count-val').textContent = String(cfg.snowCount);
+    document.getElementById('ym-snow-speed').value = cfg.snowSpeed;
+    document.getElementById('ym-snow-speed-val').textContent = Number(cfg.snowSpeed).toFixed(1);
+    document.getElementById('ym-dc-enabled').checked = !!cfg.discordEnabled;
+    document.getElementById('ym-dc-ts').checked = !!cfg.discordShowTimestamps;
+    document.getElementById('ym-dc-paused').checked = !!cfg.discordShowPaused;
+    document.getElementById('ym-dc-appid').value = cfg.discordClientId || DEFAULT_DISCORD_APP_ID;
+    document.getElementById('ym-gh-repo').value = cfg.githubRepo || 'artem/yandex-music-rust';
+    document.getElementById('ym-bn-enabled').checked = cfg.bannersEnabled !== false;
+    document.getElementById('ym-bn-api').value = cfg.bannerApiUrl || 'http://localhost:3456';
+    document.getElementById('ym-hide-promo').checked = !!cfg.hidePromo;
+    document.getElementById('ym-custom-css').value = cfg.customCss || '';
+
+    updateDiscordStatusUi();
+    checkAppUpdate(false);
+    requestAnimationFrame(() => {
+      backdrop.classList.add('open');
+      drawer.classList.add('open');
+    });
+  }
+
+  // --- OTA Updates via GitHub Releases API ---
+  let pendingUpdateInfo = null;
+
+  function isNewerVersion(remoteVer, localVer) {
+    const a = String(remoteVer || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const b = String(localVer || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(a.length, b.length);
+    for (let i = 0; i < len; i++) {
+      const va = a[i] || 0;
+      const vb = b[i] || 0;
+      if (va > vb) return true;
+      if (va < vb) return false;
+    }
+    return false;
+  }
+
+  function renderUpdateButtonState(label, hasUpdate) {
+    const btn = document.getElementById('ym-head-upd-btn');
+    if (!btn) return;
+    btn.textContent = label;
+    btn.classList.toggle('has-update', !!hasUpdate);
+  }
+
+  async function checkAppUpdate(showNoUpdateText) {
+    const cfg = loadModsConfig();
+    const repo = (cfg.githubRepo || '').trim();
+    const ghStatus = document.getElementById('ym-gh-status');
+    if (!repo || !repo.includes('/')) {
+      if (ghStatus) ghStatus.textContent = 'Укажите репозиторий в формате owner/repo';
+      renderUpdateButtonState('Обновить', false);
+      return;
+    }
+    if (showNoUpdateText) {
+      renderUpdateButtonState('Поиск...', false);
+      if (ghStatus) ghStatus.textContent = 'Проверка GitHub Releases...';
+    }
+    try {
+      const resp = await (origFetch || fetch)(`https://api.github.com/repos/${repo}/releases/latest`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!resp.ok) throw new Error('GitHub HTTP ' + resp.status);
+      const release = await resp.json();
+      const tag = String(release.tag_name || '').replace(/^v/i, '');
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      const exeAsset =
+        assets.find((a) => /setup.*\.exe$/i.test(a.name)) ||
+        assets.find((a) => /\.exe$/i.test(a.name));
+
+      if (tag && exeAsset && exeAsset.browser_download_url && isNewerVersion(tag, runtime.version)) {
+        pendingUpdateInfo = {
+          version: tag,
+          fileName: exeAsset.name,
+          fullUrl: exeAsset.browser_download_url,
+        };
+        renderUpdateButtonState(`Обновить v${tag}`, true);
+        if (ghStatus) ghStatus.textContent = `Доступна новая версия: v${tag} (${exeAsset.name})`;
+      } else {
+        pendingUpdateInfo = null;
+        renderUpdateButtonState(showNoUpdateText ? 'Нет обновлений' : 'Актуально', false);
+        if (ghStatus) ghStatus.textContent = tag ? `Установлена актуальная версия (v${runtime.version})` : 'Релизы не найдены';
+        if (showNoUpdateText) {
+          setTimeout(() => renderUpdateButtonState('Обновить', false), 2500);
+        }
+      }
+    } catch (err) {
+      pendingUpdateInfo = null;
+      if (ghStatus) ghStatus.textContent = `Не удалось проверить: ${err.message || err}`;
+      if (showNoUpdateText) {
+        renderUpdateButtonState('Не найдено', false);
+        setTimeout(() => renderUpdateButtonState('Обновить', false), 2500);
+      } else {
+        renderUpdateButtonState('Обновить', false);
+      }
+    }
+  }
+
+  async function handleHeaderUpdateClick() {
+    if (pendingUpdateInfo && pendingUpdateInfo.fullUrl) {
+      const btn = document.getElementById('ym-head-upd-btn');
+      if (btn) btn.disabled = true;
+      renderUpdateButtonState('Загрузка...', true);
+      const res = await invoke('desktop:app:apply-update', {
+        url: pendingUpdateInfo.fullUrl,
+        fileName: pendingUpdateInfo.fileName || 'yandex-music-update.exe',
+      });
+      if (!res || !res.ok) {
+        if (btn) btn.disabled = false;
+        renderUpdateButtonState('Ошибка', false);
+        setTimeout(() => checkAppUpdate(false), 2500);
+      }
+    } else {
+      await checkAppUpdate(true);
+    }
+  }
+
+  function injectModPanelButton() {
+    if (window.location.hostname !== 'music-application.localhost') return;
+    ensureModPanelStyles();
+
+    const navbar = document.querySelector('[class*="NavbarDesktop_root"]');
+    if (!navbar) return;
+
+    let wrap = document.getElementById('ym-mod-panel-wrap');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.id = 'ym-mod-panel-wrap';
+      wrap.innerHTML = `
+        <button id="ym-mod-panel-btn" type="button" title="Мод панель">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+          </svg>
+          <span class="ym-mod-label">Мод панель</span>
+        </button>
+      `;
+      wrap.querySelector('#ym-mod-panel-btn').addEventListener('click', openModDrawer);
+    }
+
+    const userBlock =
+      navbar.querySelector('[class*="NavbarDesktopUserWidget"]') ||
+      navbar.querySelector('[class*="UserWidget"]') ||
+      navbar.lastElementChild;
+
+    if (userBlock && userBlock !== wrap && userBlock.parentElement === navbar) {
+      if (wrap.nextElementSibling !== userBlock) {
+        navbar.insertBefore(wrap, userBlock);
+      }
+    } else if (!navbar.contains(wrap)) {
+      navbar.appendChild(wrap);
+    }
+
+    const isCollapsed = navbar.getBoundingClientRect().width < 120;
+    wrap.classList.toggle('ym-collapsed', isCollapsed);
+    const bannerBar = document.getElementById('ym-banner-bar');
+    if (bannerBar) bannerBar.classList.toggle('ym-banner-compact', isCollapsed);
+  }
+
+  // --- Bottom Banner Widget (fed by Node Banner API) ---
+  let bannerItems = [];
+  let bannerIdx = 0;
+  let bannerDismissed = false;
+  let bannerRotateTimer = null;
+
+  function renderBannerBar() {
+    const existing = document.getElementById('ym-banner-bar');
+    const cfg = loadModsConfig();
+    if (cfg.bannersEnabled === false || bannerDismissed || !bannerItems.length) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    const b = bannerItems[bannerIdx % bannerItems.length];
+    let bar = existing;
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'ym-banner-bar';
+      document.body.appendChild(bar);
+    }
+
+    const navbar = document.querySelector('[class*="NavbarDesktop_root"]');
+    if (navbar) {
+      bar.classList.toggle('ym-banner-compact', navbar.getBoundingClientRect().width < 120);
+    }
+
+    const accent = b.accentColor || '#ffdb4d';
+    const imgHtml = b.imageUrl ? `<img class="ym-banner-img" src="${b.imageUrl}" alt="" />` : '';
+    const badgeHtml = b.badge ? `<span class="ym-banner-badge" style="background:${accent};">${b.badge}</span>` : '';
+    const dotsHtml =
+      bannerItems.length > 1
+        ? `<div class="ym-banner-dots">${bannerItems
+            .map(
+              (_, i) =>
+                `<button class="ym-banner-dot ${i === bannerIdx % bannerItems.length ? 'active' : ''}" data-idx="${i}" title="Баннер ${i + 1}"></button>`
+            )
+            .join('')}</div>`
+        : '';
+
+    bar.innerHTML = `
+      ${imgHtml}
+      ${badgeHtml}
+      <div class="ym-banner-text">
+        <div class="ym-banner-title"></div>
+        <div class="ym-banner-sub"></div>
+      </div>
+      ${dotsHtml}
+      <span class="ym-banner-cta">${b.buttonText || 'Перейти'}</span>
+      <button class="ym-banner-close" title="Скрыть">×</button>
+    `;
+    bar.querySelector('.ym-banner-title').textContent = b.title || '';
+    bar.querySelector('.ym-banner-sub').textContent = b.subtitle || '';
+
+    bar.onclick = (e) => {
+      if (e.target.closest('.ym-banner-close') || e.target.closest('.ym-banner-dot')) return;
+      if (b.url) {
+        const base = (cfg.bannerApiUrl || 'http://localhost:3456').replace(/\/+$/, '');
+        if (origFetch) {
+          origFetch(`${base}/api/banners/${encodeURIComponent(b.id)}/click`, { method: 'POST' }).catch(() => {});
+        }
+        send('desktop:open-external', b.url);
+      }
+    };
+
+    bar.querySelector('.ym-banner-close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      bannerDismissed = true;
+      bar.remove();
+    });
+
+    bar.querySelectorAll('.ym-banner-dot').forEach((dot) => {
+      dot.addEventListener('click', (e) => {
+        e.stopPropagation();
+        bannerIdx = Number(dot.getAttribute('data-idx')) || 0;
+        renderBannerBar();
+      });
+    });
+  }
+
+  async function loadAndRenderBanners() {
+    const cfg = loadModsConfig();
+    if (cfg.bannersEnabled === false) {
+      renderBannerBar();
+      return;
+    }
+    const base = (cfg.bannerApiUrl || 'http://localhost:3456').replace(/\/+$/, '');
+    try {
+      const resp = await (origFetch || fetch)(`${base}/api/banners`, { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.banners)) {
+        bannerItems = data.banners;
+        if (bannerIdx >= bannerItems.length) bannerIdx = 0;
+        renderBannerBar();
+      }
+    } catch (_) {
+      // Banner API server might be offline; fail silently
+    }
+  }
+
+  let injectScheduled = false;
+  function scheduleInjectUi() {
+    if (injectScheduled) return;
+    injectScheduled = true;
+    setTimeout(() => {
+      injectScheduled = false;
+      injectModPanelButton();
+    }, 250);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    let theme = 'dark';
+    try {
+      const item = window.localStorage.getItem('theme');
+      if (item) {
+        const val = JSON.parse(item)?.value;
+        if (val === 'light' || val === 'dark') theme = val;
+      } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+        theme = 'light';
+      }
+    } catch (_) {}
+    document.documentElement.style.backgroundColor = theme === 'light' ? '#FFFFFF' : '#000000';
+
+    if (window.location.hostname === 'music-application.localhost') {
+      applyMods(loadModsConfig());
+      injectModPanelButton();
+      const obs = new MutationObserver(scheduleInjectUi);
+      obs.observe(document.body, { childList: true, subtree: true });
+      window.addEventListener('resize', scheduleInjectUi);
+
+      // Fast Discord RPC check (only sends IPC when metadata/play-state actually changes)
+      setInterval(() => {
+        readMediaSessionMetadata();
+        const sig = `${trackState.title}|${trackState.artist}|${trackState.coverUrl}|${trackState.isPlaying}|${Math.round(trackState.duration)}`;
+        if (sig !== lastMetaSig) {
+          pushDiscordState();
+        }
+      }, 300);
+      setTimeout(pushDiscordState, 800);
+
+      // Load and rotate banners from Node Banner API
+      loadAndRenderBanners();
+      setInterval(loadAndRenderBanners, 30000);
+      bannerRotateTimer = setInterval(() => {
+        if (bannerItems.length > 1 && !bannerDismissed) {
+          bannerIdx = (bannerIdx + 1) % bannerItems.length;
+          renderBannerBar();
+        }
+      }, 12000);
+    }
+  });
+})();

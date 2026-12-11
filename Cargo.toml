@@ -1,0 +1,23 @@
+[package]
+name = "yandex-music"
+version = "5.131.0"
+edition = "2021"
+
+[dependencies]
+tao = "0.30"
+wry = "0.47"
+tray-icon = "0.19"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+mime_guess = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+webview2-com = "0.33"
+windows = { version = "0.58", features = ["Win32_Foundation"] }
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
