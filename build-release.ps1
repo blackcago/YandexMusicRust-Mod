@@ -17,7 +17,11 @@ if (-not (Test-Path $mainExe)) { $mainExe = 'target\release\yandex-music.exe' }
 Copy-Item -Force $mainExe '.\yandex-music.exe'
 
 Write-Host '3. Сборка установщика YandexMusic-Setup.exe...' -ForegroundColor Cyan
-tar.exe -czhf 'setup\payload.tar.gz' yandex-music.exe app.dat assets
+$releaseDir = Split-Path -Parent $mainExe
+$loader = Get-ChildItem -Path (Join-Path $releaseDir 'build\webview2-com-sys-*\out\x64\WebView2Loader.dll') -File |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $loader) { throw 'Не найден WebView2Loader.dll для x64' }
+tar.exe -czhf 'setup\payload.tar.gz' yandex-music.exe app.dat assets -C $loader.DirectoryName WebView2Loader.dll
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Push-Location 'setup'

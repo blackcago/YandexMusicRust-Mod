@@ -3,11 +3,10 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_DISCORD_APP_ID: &str = "1124055337234858005";
+const DISCORD_APP_ID: &str = "1124055337234858005";
 
 pub struct DiscordRpc {
     pipe: Option<File>,
-    client_id: String,
     connected: bool,
     last_track_key: Option<String>,
     last_start_ms: Option<i64>,
@@ -17,7 +16,6 @@ impl DiscordRpc {
     pub fn new() -> Self {
         Self {
             pipe: None,
-            client_id: DEFAULT_DISCORD_APP_ID.to_string(),
             connected: false,
             last_track_key: None,
             last_start_ms: None,
@@ -26,19 +24,6 @@ impl DiscordRpc {
 
     pub fn is_connected(&self) -> bool {
         self.connected
-    }
-
-    pub fn set_client_id(&mut self, client_id: &str) {
-        let trimmed = client_id.trim();
-        let target = if trimmed.is_empty() {
-            DEFAULT_DISCORD_APP_ID
-        } else {
-            trimmed
-        };
-        if self.client_id != target {
-            self.disconnect();
-            self.client_id = target.to_string();
-        }
     }
 
     pub fn connect(&mut self) -> bool {
@@ -52,7 +37,7 @@ impl DiscordRpc {
             if let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&pipe_path) {
                 let handshake = json!({
                     "v": 1,
-                    "client_id": self.client_id
+                    "client_id": DISCORD_APP_ID
                 });
                 if write_frame(&mut file, 0, &handshake.to_string()).is_ok()
                     && read_frame(&mut file).is_ok()

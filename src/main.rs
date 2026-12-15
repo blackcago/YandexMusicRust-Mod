@@ -820,18 +820,12 @@ fn main() -> wry::Result<()> {
                                     .get("enabled")
                                     .and_then(|v| v.as_bool())
                                     .unwrap_or(false);
-                                let client_id = payload
-                                    .get("clientId")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
                                 let connected = if let Ok(mut rpc) = discord_bg.lock() {
                                     if !enabled {
                                         rpc.clear_activity();
                                         rpc.disconnect();
                                         false
                                     } else {
-                                        rpc.set_client_id(&client_id);
                                         let title = payload
                                             .get("title")
                                             .and_then(|v| v.as_str())

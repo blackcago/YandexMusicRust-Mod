@@ -244,7 +244,8 @@
 
   // --- Mods Config ---
   const MODS_STORAGE_KEY = 'ym_rust_mods_v2';
-  const DEFAULT_DISCORD_APP_ID = '1124055337234858005';
+  const UPDATE_REPO = 'blackcago/YandexMusicRust-Mod';
+  const BANNER_API = 'http://localhost:3456';
 
   function loadModsConfig() {
     const defaults = {
@@ -255,14 +256,10 @@
       snowCount: 65,
       snowSpeed: 1.0,
       discordEnabled: true,
-      discordClientId: DEFAULT_DISCORD_APP_ID,
       discordShowPaused: false,
       discordShowTimestamps: true,
       hidePromo: false,
       customCss: '',
-      bannersEnabled: true,
-      bannerApiUrl: 'http://localhost:3456',
-      githubRepo: 'artem/yandex-music-rust',
     };
     try {
       const raw = window.localStorage.getItem(MODS_STORAGE_KEY);
@@ -348,7 +345,6 @@
     lastMetaSig = `${trackState.title}|${trackState.artist}|${trackState.coverUrl}|${trackState.isPlaying}|${Math.round(trackState.duration)}`;
     send('desktop:discord:update', {
       enabled: !!cfg.discordEnabled,
-      clientId: cfg.discordClientId || DEFAULT_DISCORD_APP_ID,
       title: trackState.title,
       artist: trackState.artist,
       coverUrl: trackState.coverUrl || null,
@@ -515,7 +511,7 @@
     if (!token) throw new Error('Не найден OAuth токен — войдите в аккаунт');
     const headers = {
       Authorization: `OAuth ${token}`,
-      'X-Yandex-Music-Client': 'YandexMusicDesktopAppWindows/5.131.0',
+      'X-Yandex-Music-Client': `YandexMusicDesktopAppWindows/${runtime.version}`,
     };
     const opts = { method, headers };
     if (body) {
@@ -1158,11 +1154,6 @@
                 <span>Показывать на паузе</span>
                 <input type="checkbox" id="ym-dc-paused" />
               </label>
-              <div style="margin-top:8px;">
-                <div class="ym-field-label" style="margin-bottom:4px;font-size:12px;">Application ID (по умолчанию Яндекс Музыка)</div>
-                <input class="ym-input" id="ym-dc-appid" type="text" placeholder="1124055337234858005" />
-              </div>
-              <button class="ym-small-btn" id="ym-dc-reconnect" style="margin-top:10px;width:100%;">Обновить / Переподключить</button>
             </div>
           </div>
 
@@ -1182,40 +1173,7 @@
             </div>
           </div>
 
-          <!-- 5. API Баннеров и Обновления (GitHub) -->
-          <div class="ym-acc" data-acc="banners">
-            <button class="ym-acc-head" type="button">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="7" y1="15" x2="17" y2="15"/><line x1="7" y1="10" x2="12" y2="10"/></svg>
-              <span>Обновления (GitHub) и Баннеры</span>
-              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-            </button>
-            <div class="ym-acc-content">
-              <div style="margin-bottom:10px;">
-                <div class="ym-field-label" style="margin-bottom:4px;font-size:12px;">GitHub репозиторий (owner/repo) для обновлений</div>
-                <input class="ym-input" id="ym-gh-repo" type="text" placeholder="owner/yandex-music-rust" />
-                <div style="display:flex;gap:6px;margin-top:6px;">
-                  <button class="ym-small-btn" id="ym-gh-check" style="flex:1;">Проверить GitHub</button>
-                  <button class="ym-small-btn" id="ym-gh-open">Релизы</button>
-                </div>
-                <div class="ym-status-line" id="ym-gh-status"></div>
-              </div>
-              <hr style="border:none;border-top:1px solid rgba(255,255,255,0.08);margin:10px 0;" />
-              <label class="ym-toggle-row">
-                <span>Показывать баннер внизу</span>
-                <input type="checkbox" id="ym-bn-enabled" />
-              </label>
-              <div style="margin-top:6px;">
-                <div class="ym-field-label" style="margin-bottom:4px;font-size:12px;">URL сервера Banner API</div>
-                <input class="ym-input" id="ym-bn-api" type="text" placeholder="http://localhost:3456" />
-              </div>
-              <div style="display:flex;gap:6px;margin-top:10px;">
-                <button class="ym-small-btn" id="ym-bn-refresh" style="flex:1;">Обновить баннеры</button>
-                <button class="ym-small-btn" id="ym-bn-admin">Админка</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 6. Инструменты и Custom CSS -->
+          <!-- 5. Инструменты и Custom CSS -->
           <div class="ym-acc" data-acc="tools">
             <button class="ym-acc-head" type="button">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -1374,16 +1332,12 @@
         c.discordEnabled = !!document.getElementById('ym-dc-enabled')?.checked;
         c.discordShowTimestamps = !!document.getElementById('ym-dc-ts')?.checked;
         c.discordShowPaused = !!document.getElementById('ym-dc-paused')?.checked;
-        c.discordClientId =
-          (document.getElementById('ym-dc-appid')?.value || '').trim() || DEFAULT_DISCORD_APP_ID;
         saveModsConfig(c);
         pushDiscordState();
       };
       document.getElementById('ym-dc-enabled')?.addEventListener('change', saveDiscord);
       document.getElementById('ym-dc-ts')?.addEventListener('change', saveDiscord);
       document.getElementById('ym-dc-paused')?.addEventListener('change', saveDiscord);
-      document.getElementById('ym-dc-appid')?.addEventListener('change', saveDiscord);
-      document.getElementById('ym-dc-reconnect')?.addEventListener('click', saveDiscord);
 
       // Playlist transfer handler
       document.getElementById('ym-transfer-likes')?.addEventListener('click', async () => {
@@ -1411,43 +1365,6 @@
         } finally {
           btn.disabled = false;
         }
-      });
-
-      // GitHub Updates & Banner API handlers
-      document.getElementById('ym-gh-repo')?.addEventListener('change', (e) => {
-        const c = loadModsConfig();
-        c.githubRepo = e.target.value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
-        saveModsConfig(c);
-        checkAppUpdate(true);
-      });
-      document.getElementById('ym-gh-check')?.addEventListener('click', () => {
-        checkAppUpdate(true);
-      });
-      document.getElementById('ym-gh-open')?.addEventListener('click', () => {
-        const c = loadModsConfig();
-        const repo = (c.githubRepo || 'artem/yandex-music-rust').trim();
-        send('desktop:open-external', `https://github.com/${repo}/releases`);
-      });
-
-      document.getElementById('ym-bn-enabled')?.addEventListener('change', (e) => {
-        const c = loadModsConfig();
-        c.bannersEnabled = !!e.target.checked;
-        saveModsConfig(c);
-        loadAndRenderBanners();
-      });
-      document.getElementById('ym-bn-api')?.addEventListener('change', (e) => {
-        const c = loadModsConfig();
-        c.bannerApiUrl = e.target.value.trim().replace(/\/+$/, '') || 'http://localhost:3456';
-        saveModsConfig(c);
-        loadAndRenderBanners();
-      });
-      document.getElementById('ym-bn-refresh')?.addEventListener('click', () => {
-        loadAndRenderBanners();
-      });
-      document.getElementById('ym-bn-admin')?.addEventListener('click', () => {
-        const c = loadModsConfig();
-        const base = (c.bannerApiUrl || 'http://localhost:3456').replace(/\/+$/, '');
-        send('desktop:open-external', `${base}/admin`);
       });
 
       // Tools & CSS handlers
@@ -1482,10 +1399,6 @@
     document.getElementById('ym-dc-enabled').checked = !!cfg.discordEnabled;
     document.getElementById('ym-dc-ts').checked = !!cfg.discordShowTimestamps;
     document.getElementById('ym-dc-paused').checked = !!cfg.discordShowPaused;
-    document.getElementById('ym-dc-appid').value = cfg.discordClientId || DEFAULT_DISCORD_APP_ID;
-    document.getElementById('ym-gh-repo').value = cfg.githubRepo || 'artem/yandex-music-rust';
-    document.getElementById('ym-bn-enabled').checked = cfg.bannersEnabled !== false;
-    document.getElementById('ym-bn-api').value = cfg.bannerApiUrl || 'http://localhost:3456';
     document.getElementById('ym-hide-promo').checked = !!cfg.hidePromo;
     document.getElementById('ym-custom-css').value = cfg.customCss || '';
 
@@ -1521,20 +1434,11 @@
   }
 
   async function checkAppUpdate(showNoUpdateText) {
-    const cfg = loadModsConfig();
-    const repo = (cfg.githubRepo || '').trim();
-    const ghStatus = document.getElementById('ym-gh-status');
-    if (!repo || !repo.includes('/')) {
-      if (ghStatus) ghStatus.textContent = 'Укажите репозиторий в формате owner/repo';
-      renderUpdateButtonState('Обновить', false);
-      return;
-    }
     if (showNoUpdateText) {
       renderUpdateButtonState('Поиск...', false);
-      if (ghStatus) ghStatus.textContent = 'Проверка GitHub Releases...';
     }
     try {
-      const resp = await (origFetch || fetch)(`https://api.github.com/repos/${repo}/releases/latest`, {
+      const resp = await (origFetch || fetch)(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
         cache: 'no-store',
         headers: { Accept: 'application/vnd.github+json' },
       });
@@ -1553,18 +1457,15 @@
           fullUrl: exeAsset.browser_download_url,
         };
         renderUpdateButtonState(`Обновить v${tag}`, true);
-        if (ghStatus) ghStatus.textContent = `Доступна новая версия: v${tag} (${exeAsset.name})`;
       } else {
         pendingUpdateInfo = null;
         renderUpdateButtonState(showNoUpdateText ? 'Нет обновлений' : 'Актуально', false);
-        if (ghStatus) ghStatus.textContent = tag ? `Установлена актуальная версия (v${runtime.version})` : 'Релизы не найдены';
         if (showNoUpdateText) {
           setTimeout(() => renderUpdateButtonState('Обновить', false), 2500);
         }
       }
     } catch (err) {
       pendingUpdateInfo = null;
-      if (ghStatus) ghStatus.textContent = `Не удалось проверить: ${err.message || err}`;
       if (showNoUpdateText) {
         renderUpdateButtonState('Не найдено', false);
         setTimeout(() => renderUpdateButtonState('Обновить', false), 2500);
@@ -1642,8 +1543,7 @@
 
   function renderBannerBar() {
     const existing = document.getElementById('ym-banner-bar');
-    const cfg = loadModsConfig();
-    if (cfg.bannersEnabled === false || bannerDismissed || !bannerItems.length) {
+    if (bannerDismissed || !bannerItems.length) {
       if (existing) existing.remove();
       return;
     }
@@ -1691,9 +1591,8 @@
     bar.onclick = (e) => {
       if (e.target.closest('.ym-banner-close') || e.target.closest('.ym-banner-dot')) return;
       if (b.url) {
-        const base = (cfg.bannerApiUrl || 'http://localhost:3456').replace(/\/+$/, '');
         if (origFetch) {
-          origFetch(`${base}/api/banners/${encodeURIComponent(b.id)}/click`, { method: 'POST' }).catch(() => {});
+          origFetch(`${BANNER_API}/api/banners/${encodeURIComponent(b.id)}/click`, { method: 'POST' }).catch(() => {});
         }
         send('desktop:open-external', b.url);
       }
@@ -1715,14 +1614,8 @@
   }
 
   async function loadAndRenderBanners() {
-    const cfg = loadModsConfig();
-    if (cfg.bannersEnabled === false) {
-      renderBannerBar();
-      return;
-    }
-    const base = (cfg.bannerApiUrl || 'http://localhost:3456').replace(/\/+$/, '');
     try {
-      const resp = await (origFetch || fetch)(`${base}/api/banners`, { cache: 'no-store' });
+      const resp = await (origFetch || fetch)(`${BANNER_API}/api/banners`, { cache: 'no-store' });
       if (!resp.ok) return;
       const data = await resp.json();
       if (Array.isArray(data.banners)) {

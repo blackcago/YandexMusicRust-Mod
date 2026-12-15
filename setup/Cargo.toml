@@ -1,6 +1,6 @@
 [package]
 name = "yandex-music-setup"
-version = "5.131.0"
+version = "5.132.0"
 edition = "2021"
 
 [dependencies]
