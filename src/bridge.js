@@ -640,14 +640,23 @@
         box-shadow: 12px 0 40px rgba(0, 0, 0, 0.65);
         display: flex;
         flex-direction: column;
+        overflow: hidden;
+        visibility: hidden;
+        pointer-events: none;
         transform: translateX(-100%);
-        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s 0.22s;
         font-family: inherit;
         box-sizing: border-box;
       }
-      #ym-mod-drawer.open { transform: translateX(0); }
+      #ym-mod-drawer.open {
+        visibility: visible;
+        pointer-events: auto;
+        transition-delay: 0s;
+        transform: translateX(0);
+      }
 
       .ym-drawer-head {
+        flex-wrap: wrap;
         margin: 12px 12px 8px;
         padding: 10px 12px;
         background: #141417;
