@@ -1,0 +1,19 @@
+name: Publish Windows installer 5.132.0
+on:
+  push:
+    branches: [publish-5.132.0]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify installer
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/blackcago/YandexMusicRust-Mod/d56df0b27c0bafa09c95e6180be9f95964ea18a2/YandexMusic-Setup.exe -o YandexMusic-Setup.exe
+          echo '7e8f341c69c5fbb93545fea2ef2e4cddc0b00f0d5dc6a16c468765f6485955b0  YandexMusic-Setup.exe' | sha256sum -c -
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload v5.132.0 YandexMusic-Setup.exe -R blackcago/YandexMusicRust-Mod
