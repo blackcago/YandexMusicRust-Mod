@@ -1,0 +1,19 @@
+name: Publish Windows installer 5.132.1
+on:
+  push:
+    branches: [publish-5.132.1]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify installer
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/blackcago/YandexMusicRust-Mod/b4741f5acf8cf89bc091f037f6f7c198b3f8c800/YandexMusic-Setup.exe -o YandexMusic-Setup.exe
+          echo 'c6e9728d6dd65004191b2496a85e6763fe6c68086b7fa96497963f0485e7a827  YandexMusic-Setup.exe' | sha256sum -c -
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v5.132.1 YandexMusic-Setup.exe --verify-tag -R blackcago/YandexMusicRust-Mod --title 'Yandex Music Mod 5.132.1' --notes 'Исправлено отображение значка Discord после закрытия панели. Кнопки в шапке переносятся при нехватке места. Для обновления откройте мод-панель и нажмите «Обновить v5.132.1».'
