@@ -1,0 +1,9 @@
+target/
+setup/target/
+setup/payload.tar.gz
+*.exe
+app.dat
+app/
+.cargo/config.toml
+setup/.cargo/config.toml
+Cargo.lock
