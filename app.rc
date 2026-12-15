@@ -1,8 +1,8 @@
 1 ICON "assets/icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 5,132,0,0
-PRODUCTVERSION 5,132,0,0
+FILEVERSION 5,132,1,0
+PRODUCTVERSION 5,132,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -10,9 +10,9 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Yandex Music Rust Mod"
       VALUE "FileDescription", "Yandex Music Desktop (Rust)"
-      VALUE "FileVersion", "5.132.0"
+      VALUE "FileVersion", "5.132.1"
       VALUE "ProductName", "Yandex Music"
-      VALUE "ProductVersion", "5.132.0"
+      VALUE "ProductVersion", "5.132.1"
     END
   END
   BLOCK "VarFileInfo"
