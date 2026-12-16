@@ -1,0 +1,19 @@
+name: Publish Windows installer 5.133.1
+on:
+  push:
+    branches: [publish-5.133.1]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify installer
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/blackcago/YandexMusicRust-Mod/d96f562e7c5109b7457610273c9f6f81d62959d3/YandexMusic-Setup.exe -o YandexMusic-Setup.exe
+          echo 'b76a558e9def2236ff39210308500e84e73af1647ab64982fa9a669a1ac62e10  YandexMusic-Setup.exe' | sha256sum -c -
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v5.133.1 YandexMusic-Setup.exe --verify-tag -R blackcago/YandexMusicRust-Mod --title 'Yandex Music Mod 5.133.1' --notes 'Новый значок настроек. Названия стилей теперь отделены от образцов. Пиксельный стиль называется «Майнкрафт», а рукописный шрифт стал крупнее.'
