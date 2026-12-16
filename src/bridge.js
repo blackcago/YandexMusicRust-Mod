@@ -313,10 +313,10 @@
     let color = 'rgba(255,255,255,0.45)';
     if (cfg.discordEnabled) {
       if (discordConnected) {
-        text = 'Discord OK';
+        text = 'Discord онлайн';
         color = '#4ade80';
       } else {
-        text = 'Discord нет';
+        text = 'Discord офлайн';
         color = '#fbbf24';
       }
     }
@@ -574,6 +574,139 @@
   }
 
   // --- Left Drawer Mod Panel UI ---
+  const presets = [
+    ['default', 'Стандартный', 'Яндекс Музыка'],
+    ['pressstart', 'Пиксели', 'Press Start 2P'],
+    ['russoone', 'Киберпанк', 'Russo One'],
+    ['comfortaa', 'Округлый', 'Comfortaa'],
+    ['caveat', 'От руки', 'Caveat'],
+    ['lora', 'Классика', 'Lora'],
+  ];
+  let customFont;
+  let currentFont = 'default';
+  let activeFace;
+  let fontRequest = 0;
+
+  // Keep the uploaded file and selection together, outside the localStorage quota.
+  function fontStore(value) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open('ym-mod-fonts', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('settings');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('settings', value ? 'readwrite' : 'readonly');
+        const store = tx.objectStore('settings');
+        const request = value ? store.put(value, 'font') : store.get('font');
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error);
+        db.close();
+      };
+    });
+  }
+
+  function showFont(message = '') {
+    const grid = document.getElementById('ym-font-grid');
+    if (!grid) return;
+    for (const button of grid.querySelectorAll('[data-font]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.font === currentFont));
+    }
+    const custom = grid.querySelector('[data-font="custom"]');
+    custom.hidden = !customFont;
+    custom.querySelector('small').textContent = customFont?.name || '';
+    document.getElementById('ym-font-remove').hidden = !customFont;
+    document.getElementById('ym-font-message').textContent = message;
+  }
+
+  async function chooseFont(id, file = customFont, restore = false) {
+    const ticket = ++fontRequest;
+    try {
+      if (!presets.some(([key]) => key === id) && id !== 'custom') return;
+      let face = activeFace;
+      if (file !== customFont) {
+        face = file ? await new FontFace('ym-custom', await file.arrayBuffer()).load() : null;
+      }
+      if (id === 'custom' && !face) throw Error();
+      if (id !== 'default' && id !== 'custom') {
+        const loaded = await document.fonts.load('16px ym-' + id, 'Музыка');
+        if (!loaded.length) throw Error();
+      }
+      if (ticket !== fontRequest) return;
+      if (!restore) await fontStore({id, file});
+      if (ticket !== fontRequest) return;
+      if (activeFace) document.fonts.delete(activeFace);
+      if (face) document.fonts.add(face);
+      activeFace = face;
+      customFont = file;
+      currentFont = id;
+      const style = document.getElementById('ym-font-rule');
+      style.textContent = id === 'default' ? '' :
+        'body *:not(#ym-mod-drawer, #ym-mod-drawer *, svg, svg *, [class*="icon-font"]) {font-family:ym-' + id + ', sans-serif !important}';
+      showFont();
+    } catch {
+      if (ticket === fontRequest) showFont('Не удалось загрузить или сохранить шрифт. Проверьте файл и свободное место.');
+    }
+  }
+
+  function initFonts() {
+    const css = document.createElement('style');
+    css.textContent = presets.slice(1).map(([id]) =>
+      `@font-face{font-family:ym-${id};src:url("/mod-fonts/${id}.ttf") format("truetype");font-display:swap}`
+    ).join('');
+    const rule = document.createElement('style');
+    rule.id = 'ym-font-rule';
+    document.head.append(css, rule);
+    fontStore().then(saved => {
+      if (saved && !fontRequest) chooseFont(saved.id, saved.file, true);
+    }).catch(() => showFont('Локальное хранилище недоступно.'));
+  }
+
+  function setupDrawer(drawer) {
+    const grid = drawer.querySelector('#ym-font-grid');
+    for (const [id, label, name] of [...presets, ['custom', 'Свой файл', '']]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.font = id;
+      button.innerHTML = '<strong></strong><small></small>';
+      const sample = button.querySelector('strong');
+      sample.style.fontFamily = id === 'default' ? 'inherit' : 'ym-' + id;
+      sample.textContent = label;
+      button.querySelector('small').textContent = name;
+      button.onclick = () => chooseFont(id);
+      grid.append(button);
+    }
+    showFont();
+    const input = drawer.querySelector('#ym-font-file');
+    drawer.querySelector('#ym-font-upload').onclick = () => input.click();
+    input.onchange = () => {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      if (!/\.(ttf|otf|woff2?)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
+        return showFont('Выберите TTF, OTF, WOFF или WOFF2 до 10 МБ.');
+      }
+      chooseFont('custom', file);
+    };
+    drawer.querySelector('#ym-font-remove').onclick = () =>
+      chooseFont(currentFont === 'custom' ? 'default' : currentFont, null);
+
+    const search = drawer.querySelector('#ym-search');
+    const cards = [...drawer.querySelectorAll('.ym-acc')];
+    search.oninput = () => {
+      const query = search.value.trim().toLowerCase();
+      for (const card of cards) {
+        const text = card.textContent + ' ' + (card.dataset.keywords || '');
+        card.hidden = !text.toLowerCase().includes(query);
+      }
+      drawer.querySelector('#ym-empty').hidden = cards.some(card => !card.hidden);
+      drawer.querySelector('.ym-drawer-body').scrollTop = 0;
+    };
+    drawer.addEventListener('keydown', e => {
+      if (e.key === 'Escape') closeModDrawer();
+    });
+  }
+
+
   function ensureModPanelStyles() {
     if (document.getElementById('ym-mod-panel-base-css')) return;
     const style = document.createElement('style');
@@ -688,6 +821,7 @@
         margin-left: 2px;
       }
       .ym-drawer-pill {
+        margin-right:auto;
         margin-left: auto;
         padding: 5px 10px;
         border-radius: 9px;
@@ -895,6 +1029,7 @@
       }
 
       .ym-drawer-foot {
+        gap:10px; align-items:center; flex-wrap:wrap;
         padding: 10px 12px 12px;
         border-top: 1px solid rgba(255, 255, 255, 0.08);
         display: flex;
@@ -1029,6 +1164,61 @@
         background: rgba(255, 255, 255, 0.14);
         color: #fff;
       }
+      #ym-mod-drawer { width: 396px; background:#101013; font-family:"Segoe UI",sans-serif; }
+      #ym-mod-drawer [hidden] {display:none!important}
+      #ym-mod-drawer button {cursor:pointer}
+      #ym-mod-drawer :focus-visible {outline:2px solid #ffdc53; outline-offset:-2px}
+      #ym-mod-drawer .ym-drawer-head {
+        margin:0; padding:20px 18px 14px; border:0; border-radius:0;
+        background:linear-gradient(145deg,#29251a,transparent 74%); gap:8px;
+      }
+      #ym-mod-drawer .ym-drawer-brand {font-size:18px; letter-spacing:-.5px}
+      #ym-mod-drawer .ym-drawer-ver {margin-right:auto; color:#bdbbc2}
+      #ym-mod-drawer .ym-drawer-logo {background:#ffdb4d; border-radius:10px}
+      #ym-mod-drawer .ym-drawer-logo svg {fill:#161516}
+      #ym-mod-drawer .ym-drawer-upd-btn {min-height:32px}
+      .ym-search-box {display:flex; align-items:center; gap:9px; margin:0 16px 12px; padding:0 12px;
+        border-radius:13px; background:#212126; color:#a5a5af; border:1px solid #313137}
+      .ym-search-box:focus-within {border-color:#ffdb4d}
+      #ym-mod-drawer #ym-search {width:100%; min-width:0; height:40px; outline:none; background:none;
+        border:none; font-family:inherit; color:white; font-size:14px}
+      #ym-search::placeholder {color:#a5a5af}
+      #ym-mod-drawer .ym-drawer-body {padding:2px 16px 12px}
+      #ym-mod-drawer .ym-acc {background:#1b1b20; border-radius:18px; transition:border-color .18s}
+      #ym-mod-drawer .ym-acc.open {border-color:#444239}
+      #ym-mod-drawer .ym-acc-head {padding:14px; font-size:15px; gap:12px}
+      #ym-mod-drawer .ym-acc-head svg:first-child {color:#ffdc63; background:#353023;
+        border-radius:10px; padding:7px; box-sizing:content-box; flex:none}
+      #ym-mod-drawer .ym-acc.open .ym-acc-content {animation:ym-in .18s ease-out}
+      @keyframes ym-in {from {opacity:0; transform:translateY(-4px)}}
+      #ym-mod-drawer .ym-toggle-row input[type=checkbox] {
+        appearance:none; width:38px; height:22px; background:#484850; border:none; border-radius:20px;
+        padding:3px; flex:none; box-sizing:border-box; transition:background .18s}
+      #ym-mod-drawer .ym-toggle-row input:checked {background:#ffdb4d}
+      #ym-mod-drawer .ym-toggle-row input::after {content:""; display:block; width:16px; height:16px;
+        border-radius:50%; background:white; transition:transform .18s}
+      #ym-mod-drawer .ym-toggle-row input:checked::after {transform:translateX(16px); background:#171717}
+      #ym-font-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
+      #ym-font-grid button {border-radius:13px; background:#26262c; border:1px solid transparent;
+        text-align:left; color:white; min-width:0; padding:12px 10px; transition:background .15s}
+      #ym-font-grid [data-font=custom] {grid-column:1/-1}
+      #ym-font-grid button:hover {background:#313139}
+      #ym-font-grid button[aria-pressed=true] {border-color:#ffdb4d; background:#352f20; color:#ffdf68}
+      #ym-font-grid strong {display:block; font-size:16px; line-height:24px; overflow-wrap:anywhere}
+      #ym-font-grid small {display:block; color:#b5b4be; font:12px/18px "Segoe UI",sans-serif;
+        overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+      #ym-font-grid [data-font=pressstart] strong {font-size:11px}
+      #ym-font-grid [data-font=caveat] strong {font-size:23px}
+      #ym-font-upload {width:100%; margin-top:10px; padding:10px; background:none; color:#ffdb4d;
+        border:1px dashed #71633c; border-radius:12px; font-weight:600}
+      #ym-font-upload:hover {background:#302b20}
+      #ym-font-message {color:#ffb6aa; font-size:13px}
+      .ym-font-note {color:#aeacb6; font-size:12px; line-height:1.45; margin:8px 0}
+      #ym-empty {text-align:center; color:#aaa; padding:20px}
+      @media (max-width:380px) {#ym-font-grid {grid-template-columns:1fr}}
+      @media (prefers-reduced-motion:reduce) {
+        #ym-mod-drawer, #ym-mod-drawer * {animation:none!important; transition:none!important}
+      }
     `;
     document.head.appendChild(style);
   }
@@ -1066,9 +1256,9 @@
               <path d="M12 2l2.1 6.4L20 6l-3.8 5.2L22 14l-6.6.8L17 21l-5-4.3L7 21l1.6-6.2L2 14l5.8-2.8L4 6l5.9 2.4z"/>
             </svg>
           </div>
-          <div class="ym-drawer-brand">Яндекс<br/>Музыка</div>
+          <div class="ym-drawer-brand">Мод-панель</div>
           <span class="ym-drawer-ver">v${runtime.version}</span>
-          <span class="ym-drawer-pill" id="ym-mod-status-pill">Проверка...</span>
+
           <button class="ym-drawer-upd-btn" id="ym-head-upd-btn" type="button" title="Проверить обновления">Обновить</button>
           <button class="ym-drawer-discord-btn" id="ym-head-discord-btn" title="Интеграция с Discord">
             <svg width="18" height="14" viewBox="0 0 127.14 96.36" fill="currentColor">
@@ -1077,9 +1267,29 @@
           </button>
         </div>
 
+        <label class="ym-search-box">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" id="ym-search" placeholder="Поиск по настройкам" aria-label="Поиск по настройкам"/>
+        </label>
         <div class="ym-drawer-body">
+          <div id="ym-empty" hidden>Ничего не найдено</div>
+          <div class="ym-acc open" data-acc="fonts" data-keywords="майнкрафт minecraft пиксель cyberpunk шрифты оформление">
+            <button type="button" class="ym-acc-head">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7V4h16v3M12 4v16M8 20h8"/></svg>
+              <span>Шрифт приложения</span>
+              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="ym-acc-content">
+              <div id="ym-font-grid"></div>
+              <input hidden type="file" id="ym-font-file" accept=".ttf,.otf,.woff,.woff2"/>
+              <button type="button" id="ym-font-upload">＋ Загрузить свой шрифт</button>
+              <div class="ym-font-note">TTF, OTF, WOFF или WOFF2 до 10 МБ. Файл хранится на этом устройстве.</div>
+              <button hidden type="button" class="ym-small-btn" id="ym-font-remove">Удалить свой шрифт</button>
+              <div id="ym-font-message" role="status"></div>
+            </div>
+          </div>
           <!-- 1. Скачать треки -->
-          <div class="ym-acc open" data-acc="download">
+          <div class="ym-acc" data-acc="download">
             <button class="ym-acc-head" type="button">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               <span>Скачать треки</span>
@@ -1205,10 +1415,12 @@
         </div>
 
         <div class="ym-drawer-foot">
+          <span class="ym-drawer-pill" id="ym-mod-status-pill">Проверка...</span>
           <button class="ym-back-btn" id="ym-drawer-back" type="button">Назад</button>
         </div>
       `;
       document.body.appendChild(drawer);
+      setupDrawer(drawer);
 
       // Accordion toggles
       drawer.querySelectorAll('.ym-acc-head').forEach((btn) => {
@@ -1220,6 +1432,9 @@
       document.getElementById('ym-head-discord-btn')?.addEventListener('click', () => {
         const dcAcc = drawer.querySelector('[data-acc="discord"]');
         if (dcAcc) {
+          const search = drawer.querySelector('#ym-search');
+          search.value = '';
+          search.oninput();
           dcAcc.classList.add('open');
           dcAcc.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
@@ -1662,6 +1877,7 @@
 
     if (window.location.hostname === 'music-application.localhost') {
       applyMods(loadModsConfig());
+      initFonts();
       injectModPanelButton();
       const obs = new MutationObserver(scheduleInjectUi);
       obs.observe(document.body, { childList: true, subtree: true });

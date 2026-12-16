@@ -173,6 +173,21 @@ fn serve_app_request(
     request: Request<Vec<u8>>,
 ) -> Response<std::borrow::Cow<'static, [u8]>> {
     let uri_path = request.uri().path();
+    let font: Option<&'static [u8]> = match uri_path {
+        "/mod-fonts/pressstart.ttf" => Some(include_bytes!("../assets/fonts/pressstart.ttf")),
+        "/mod-fonts/russoone.ttf" => Some(include_bytes!("../assets/fonts/russoone.ttf")),
+        "/mod-fonts/comfortaa.ttf" => Some(include_bytes!("../assets/fonts/comfortaa.ttf")),
+        "/mod-fonts/caveat.ttf" => Some(include_bytes!("../assets/fonts/caveat.ttf")),
+        "/mod-fonts/lora.ttf" => Some(include_bytes!("../assets/fonts/lora.ttf")),
+        _ => None,
+    };
+    if let Some(bytes) = font {
+        return Response::builder()
+            .header(header::CONTENT_TYPE, "font/ttf")
+            .body(std::borrow::Cow::Borrowed(bytes))
+            .unwrap();
+    }
+
     match bundle.get(uri_path) {
         Some((mime, bytes)) => {
             let cache = if uri_path.starts_with("/_next/static/")
