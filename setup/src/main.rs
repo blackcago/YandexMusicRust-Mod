@@ -51,7 +51,7 @@ foreach ($dir in @($startMenu, $desktop)) {{
 $regPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\YandexMusicRust'
 New-Item -Path $regPath -Force | Out-Null
 Set-ItemProperty -Path $regPath -Name 'DisplayName' -Value 'Яндекс Музыка'
-Set-ItemProperty -Path $regPath -Name 'DisplayVersion' -Value '5.133.0'
+Set-ItemProperty -Path $regPath -Name 'DisplayVersion' -Value '5.133.1'
 Set-ItemProperty -Path $regPath -Name 'Publisher' -Value 'Yandex Music Rust Mod'
 Set-ItemProperty -Path $regPath -Name 'InstallLocation' -Value '{dir}'
 Set-ItemProperty -Path $regPath -Name 'DisplayIcon' -Value '{exe}'
@@ -71,7 +71,7 @@ Set-ItemProperty -Path $regPath -Name 'UninstallString' -Value "powershell -NoPr
 fn main() {
     let answer = msg_box(
         "Установка Яндекс Музыка (Rust)",
-        "Установить Яндекс Музыка v5.133.0 в папку пользователя и добавить ярлык в меню «Пуск» и Поиск Windows?",
+        "Установить Яндекс Музыка v5.133.1 в папку пользователя и добавить ярлык в меню «Пуск» и Поиск Windows?",
         MB_YESNO | MB_ICONINFORMATION,
     );
     if answer != IDYES.0 {

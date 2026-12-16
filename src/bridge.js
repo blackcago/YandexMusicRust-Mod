@@ -576,11 +576,11 @@
   // --- Left Drawer Mod Panel UI ---
   const presets = [
     ['default', 'Стандартный', 'Яндекс Музыка'],
-    ['pressstart', 'Пиксели', 'Press Start 2P'],
+    ['pressstart', 'Майнкрафт', 'Press Start 2P'],
     ['russoone', 'Киберпанк', 'Russo One'],
-    ['comfortaa', 'Округлый', 'Comfortaa'],
-    ['caveat', 'От руки', 'Caveat'],
-    ['lora', 'Классика', 'Lora'],
+    ['comfortaa', 'Мягкий округлый', 'Comfortaa'],
+    ['caveat', 'Рукописный', 'Caveat'],
+    ['lora', 'Книжный', 'Lora'],
   ];
   let customFont;
   let currentFont = 'default';
@@ -651,7 +651,7 @@
   function initFonts() {
     const css = document.createElement('style');
     css.textContent = presets.slice(1).map(([id]) =>
-      `@font-face{font-family:ym-${id};src:url("/mod-fonts/${id}.ttf") format("truetype");font-display:swap}`
+      `@font-face{font-family:ym-${id};src:url("/mod-fonts/${id}.ttf") format("truetype");font-display:swap;${id === 'caveat' ? 'size-adjust:120%;font-weight:400 700;' : ''}}`
     ).join('');
     const rule = document.createElement('style');
     rule.id = 'ym-font-rule';
@@ -667,10 +667,13 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.font = id;
-      button.innerHTML = '<strong></strong><small></small>';
-      const sample = button.querySelector('strong');
+      button.title = name;
+      button.innerHTML = '<strong></strong><span aria-hidden="true"></span><small></small>';
+      button.querySelector('strong').textContent = label;
+      button.querySelector('small').hidden = id !== 'custom';
+      const sample = button.querySelector('span');
       sample.style.fontFamily = id === 'default' ? 'inherit' : 'ym-' + id;
-      sample.textContent = label;
+      sample.textContent = 'Музыка';
       button.querySelector('small').textContent = name;
       button.onclick = () => chooseFont(id);
       grid.append(button);
@@ -695,7 +698,7 @@
     search.oninput = () => {
       const query = search.value.trim().toLowerCase();
       for (const card of cards) {
-        const text = card.textContent + ' ' + (card.dataset.keywords || '');
+        const text = [card.textContent, card.dataset.keywords, ...Array.from(card.querySelectorAll('[title]'), el => el.title)].join(' ');
         card.hidden = !text.toLowerCase().includes(query);
       }
       drawer.querySelector('#ym-empty').hidden = cards.some(card => !card.hidden);
@@ -1174,8 +1177,8 @@
       }
       #ym-mod-drawer .ym-drawer-brand {font-size:18px; letter-spacing:-.5px}
       #ym-mod-drawer .ym-drawer-ver {margin-right:auto; color:#bdbbc2}
-      #ym-mod-drawer .ym-drawer-logo {background:#ffdb4d; border-radius:10px}
-      #ym-mod-drawer .ym-drawer-logo svg {fill:#161516}
+      #ym-mod-drawer .ym-drawer-logo {width:32px; height:32px; background:#393122; color:#ffdb4d; border-radius:10px}
+      #ym-mod-drawer .ym-drawer-logo svg {fill:none}
       #ym-mod-drawer .ym-drawer-upd-btn {min-height:32px}
       .ym-search-box {display:flex; align-items:center; gap:9px; margin:0 16px 12px; padding:0 12px;
         border-radius:13px; background:#212126; color:#a5a5af; border:1px solid #313137}
@@ -1204,11 +1207,13 @@
       #ym-font-grid [data-font=custom] {grid-column:1/-1}
       #ym-font-grid button:hover {background:#313139}
       #ym-font-grid button[aria-pressed=true] {border-color:#ffdb4d; background:#352f20; color:#ffdf68}
-      #ym-font-grid strong {display:block; font-size:16px; line-height:24px; overflow-wrap:anywhere}
+      #ym-font-grid strong {display:block; font:600 14px/20px "Segoe UI",sans-serif; overflow-wrap:anywhere}
+      #ym-font-grid span {display:block; font-size:19px; line-height:32px; margin-top:3px; color:#eeeef3}
+      #ym-font-grid small[hidden] {display:none}
       #ym-font-grid small {display:block; color:#b5b4be; font:12px/18px "Segoe UI",sans-serif;
         overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-      #ym-font-grid [data-font=pressstart] strong {font-size:11px}
-      #ym-font-grid [data-font=caveat] strong {font-size:23px}
+      #ym-font-grid [data-font=pressstart] span {font-size:13px}
+      #ym-font-grid [data-font=caveat] span {font-size:22px; font-weight:600}
       #ym-font-upload {width:100%; margin-top:10px; padding:10px; background:none; color:#ffdb4d;
         border:1px dashed #71633c; border-radius:12px; font-weight:600}
       #ym-font-upload:hover {background:#302b20}
@@ -1251,9 +1256,10 @@
       drawer.id = 'ym-mod-drawer';
       drawer.innerHTML = `
         <div class="ym-drawer-head">
-          <div class="ym-drawer-logo">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="#ffdb4d">
-              <path d="M12 2l2.1 6.4L20 6l-3.8 5.2L22 14l-6.6.8L17 21l-5-4.3L7 21l1.6-6.2L2 14l5.8-2.8L4 6l5.9 2.4z"/>
+          <div class="ym-drawer-logo" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M3 5h3m5 0h10M3 12h10m5 0h3M3 19h5m5 0h8"/>
+              <circle cx="8.5" cy="5" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="10.5" cy="19" r="2.5"/>
             </svg>
           </div>
           <div class="ym-drawer-brand">Мод-панель</div>
@@ -1273,7 +1279,7 @@
         </label>
         <div class="ym-drawer-body">
           <div id="ym-empty" hidden>Ничего не найдено</div>
-          <div class="ym-acc open" data-acc="fonts" data-keywords="майнкрафт minecraft пиксель cyberpunk шрифты оформление">
+          <div class="ym-acc open" data-acc="fonts" data-keywords="майнкрафт minecraft пиксель от руки классика cyberpunk шрифты оформление">
             <button type="button" class="ym-acc-head">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7V4h16v3M12 4v16M8 20h8"/></svg>
               <span>Шрифт приложения</span>
