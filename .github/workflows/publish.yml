@@ -1,0 +1,19 @@
+name: Publish Windows installer 5.133.0
+on:
+  push:
+    branches: [publish-5.133.0]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify installer
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/blackcago/YandexMusicRust-Mod/da8e5a9dac8d8f1a5c3ef7f55fa547d9b96cc198/YandexMusic-Setup.exe -o YandexMusic-Setup.exe
+          echo 'cdbcf0aff9a6c3446daef356f67a116de521904f5cdd7c0ae7e95a6dfc0a299f  YandexMusic-Setup.exe' | sha256sum -c -
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v5.133.0 YandexMusic-Setup.exe --verify-tag -R blackcago/YandexMusicRust-Mod --title 'Yandex Music Mod 5.133.0' --notes 'Обновлённая мод-панель с поиском и переключателями. Пять встроенных шрифтов с кириллицей и загрузка своего TTF, OTF, WOFF или WOFF2 до 10 МБ. Для возврата к исходному оформлению выберите «Стандартный».'
