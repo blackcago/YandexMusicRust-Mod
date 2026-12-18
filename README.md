@@ -1,4 +1,6 @@
-# YandexMusicRust-Mod: мод-клиент Яндекс Музыки для Windows
+# Яндекс Музыка мод для Windows | YandexMusicRust-Mod
+
+Русский · [English](README.en.md)
 
 **YandexMusicRust-Mod** — неофициальный клиент Яндекс Музыки для **Windows 10/11 x64** с мод-панелью. Можно поставить свой фон и шрифт, изменить оформление через CSS и показать текущий трек в статусе Discord (Discord Rich Presence).
 
