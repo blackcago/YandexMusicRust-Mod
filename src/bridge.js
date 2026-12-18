@@ -587,7 +587,7 @@
   let fontRequest = 0;
 
   // Keep the uploaded file and selection together, outside the localStorage quota.
-  function fontStore(value) {
+  function mediaStore(value, key = 'font') {
     return new Promise((resolve, reject) => {
       const open = indexedDB.open('ym-mod-fonts', 1);
       open.onupgradeneeded = () => open.result.createObjectStore('settings');
@@ -596,7 +596,7 @@
         const db = open.result;
         const tx = db.transaction('settings', value ? 'readwrite' : 'readonly');
         const store = tx.objectStore('settings');
-        const request = value ? store.put(value, 'font') : store.get('font');
+        const request = value ? store.put(value, key) : store.get(key);
         tx.oncomplete = () => resolve(request.result);
         tx.onabort = () => reject(tx.error);
         db.close();
@@ -631,7 +631,7 @@
         if (!loaded.length) throw Error();
       }
       if (ticket !== fontRequest) return;
-      if (!restore) await fontStore({id, file});
+      if (!restore) await mediaStore({id, file});
       if (ticket !== fontRequest) return;
       if (activeFace) document.fonts.delete(activeFace);
       if (face) document.fonts.add(face);
@@ -640,7 +640,7 @@
       currentFont = id;
       const style = document.getElementById('ym-font-rule');
       style.textContent = id === 'default' ? '' :
-        'body *:not(#ym-mod-drawer, #ym-mod-drawer *, svg, svg *, [class*="icon-font"]) {font-family:ym-' + id + ', sans-serif !important}';
+        'body *:not(#ym-mod-drawer, #ym-mod-drawer *, #ym-mod-panel-wrap *, svg, svg *, [class*="icon-font"]) {font-family:ym-' + id + ', sans-serif !important}';
       showFont();
     } catch {
       if (ticket === fontRequest) showFont('Не удалось загрузить или сохранить шрифт. Проверьте файл и свободное место.');
@@ -655,12 +655,126 @@
     const rule = document.createElement('style');
     rule.id = 'ym-font-rule';
     document.head.append(css, rule);
-    fontStore().then(saved => {
+    mediaStore().then(saved => {
       if (saved && !fontRequest) chooseFont(saved.id, saved.file, true);
     }).catch(() => showFont('Локальное хранилище недоступно.'));
   }
 
+  const backgrounds = [
+    ['default', 'Как в Яндекс Музыке', 'linear-gradient(120deg,#f5f5f5 49%,#171719 50%)'],
+    ['black', 'Чёрный', '#000'],
+    ['white', 'Белый', '#fff'],
+    ['aurora', 'Северное сияние', 'radial-gradient(ellipse at 15% 0%,#11534f,transparent 65%),linear-gradient(130deg,#081820,#271745)'],
+    ['sunset', 'Закат', 'radial-gradient(ellipse at 90% 95%,#813f24,transparent 65%),linear-gradient(140deg,#21142e,#581a40)'],
+    ['ice', 'Лёд', 'linear-gradient(135deg,#d2f3ff,#f7faff 48%,#e1ddff)'],
+  ];
+  let backdropId = 'default';
+  let wallpaper;
+  let wallpaperUrl = '';
+  let backgroundRequest = 0;
+
+  function syncBackground() {
+    const layout = document.querySelector('[class*="CommonLayout_root__"]');
+    if (!layout) return;
+    if (backdropId === 'default' && !layout.hasAttribute('data-ym-bg')) return;
+    if (!layout.hasAttribute('data-ym-bg')) {
+      layout.dataset.ymOriginalTheme = [...layout.classList].filter(c =>
+        c === 'ym-dark-theme' || c === 'ym-light-theme').join(' ');
+    }
+    const original = layout.dataset.ymOriginalTheme || '';
+    const light = backdropId === 'white' || backdropId === 'ice';
+    const theme = backdropId === 'default' ? original : light ? 'ym-light-theme' : 'ym-dark-theme';
+    for (const name of ['ym-dark-theme', 'ym-light-theme']) {
+      layout.classList.toggle(name, theme.includes(name));
+    }
+    if (backdropId === 'default') {
+      delete layout.dataset.ymOriginalTheme;
+      delete layout.dataset.ymBg;
+      layout.style.removeProperty('--ym-mod-bg');
+      return;
+    }
+    const paint = backdropId === 'custom'
+      ? `linear-gradient(#080911aa,#080911aa), center / cover no-repeat url("${wallpaperUrl}")`
+      : backgrounds.find(([id]) => id === backdropId)[2];
+    if (layout.dataset.ymBg !== backdropId) layout.dataset.ymBg = backdropId;
+    if (layout.style.getPropertyValue('--ym-mod-bg') !== paint) {
+      layout.style.setProperty('--ym-mod-bg', paint);
+    }
+  }
+
+  function showBackground() {
+    const grid = document.getElementById('ym-bg-grid');
+    if (!grid) return;
+    for (const button of grid.children) {
+      button.setAttribute('aria-pressed', String(button.dataset.bg === backdropId));
+      if (button.dataset.bg === 'custom') {
+        button.hidden = !wallpaper;
+        button.firstElementChild.style.background = wallpaper ? `center / cover url("${wallpaperUrl}")` : '';
+      }
+    }
+    document.getElementById('ym-bg-remove').hidden = !wallpaper;
+  }
+
+  async function setBackground(id, file = wallpaper, restore = false) {
+    const ticket = ++backgroundRequest;
+    let url = wallpaperUrl;
+    try {
+      if (id !== 'custom' && !backgrounds.some(([key]) => key === id)) return;
+      if (id === 'custom' && !file) throw Error();
+      if (file !== wallpaper) {
+        url = '';
+        if (file) {
+          if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 10485760) throw Error();
+          url = URL.createObjectURL(file);
+          const image = new Image();
+          image.src = url;
+          await image.decode();
+        }
+      }
+      if (ticket !== backgroundRequest) return;
+      if (!restore) await mediaStore({id, file}, 'background');
+      if (ticket !== backgroundRequest) return;
+      if (wallpaperUrl && url !== wallpaperUrl) URL.revokeObjectURL(wallpaperUrl);
+      wallpaper = file;
+      wallpaperUrl = url;
+      backdropId = id;
+      syncBackground();
+      showBackground();
+      const error = document.getElementById('ym-bg-error');
+      if (error) error.textContent = '';
+    } catch {
+      const error = document.getElementById('ym-bg-error');
+      if (error && ticket === backgroundRequest) error.textContent = 'Не удалось сохранить фон. Выберите JPG, PNG или WebP до 10 МБ.';
+    } finally {
+      if (url && url !== wallpaperUrl) URL.revokeObjectURL(url);
+    }
+  }
+
+  function setupBackgrounds(drawer) {
+    const grid = drawer.querySelector('#ym-bg-grid');
+    for (const [id, label, paint] of [...backgrounds, ['custom', 'Моя картинка', '']]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.bg = id;
+      const preview = document.createElement('span');
+      preview.style.background = paint;
+      button.append(preview, label);
+      button.onclick = () => setBackground(id);
+      grid.append(button);
+    }
+    const file = drawer.querySelector('#ym-bg-file');
+    drawer.querySelector('#ym-bg-upload').onclick = () => file.click();
+    file.onchange = () => {
+      if (file.files[0]) setBackground('custom', file.files[0]);
+      file.value = '';
+    };
+    drawer.querySelector('#ym-bg-remove').onclick = () =>
+      setBackground(backdropId === 'custom' ? 'default' : backdropId, null);
+    showBackground();
+  }
+
   function setupDrawer(drawer) {
+    setupBackgrounds(drawer);
     const grid = drawer.querySelector('#ym-font-grid');
     for (const [id, label, name] of [...presets, ['custom', 'Свой файл', '']]) {
       const button = document.createElement('button');
@@ -721,28 +835,16 @@
         flex-shrink: 0;
       }
       #ym-mod-panel-btn {
-        width: 100%;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 10px 12px;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 12px;
-        background: rgba(255, 255, 255, 0.04);
-        color: rgba(255, 255, 255, 0.9);
-        font-family: inherit;
-        font-size: 14px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-        box-sizing: border-box;
-        text-align: left;
+        width:100%; display:flex; align-items:center; gap:9px;
+        padding:11px 12px; box-sizing:border-box; border-radius:14px;
+        background:#ffdb4d; color:#17150c; border:1px solid #d5ac20;
+        font:600 14px/20px "Segoe UI",sans-serif; cursor:pointer;
+        transition:background .15s ease;
       }
-      #ym-mod-panel-btn:hover {
-        background: rgba(255, 219, 77, 0.14);
-        border-color: rgba(255, 219, 77, 0.45);
-        color: #ffdb4d;
-      }
+      #ym-mod-panel-btn:hover {background:#ffe575}
+      #ym-mod-panel-btn:active {background:#efc325}
+      #ym-mod-panel-btn:focus-visible {outline:2px solid currentColor; outline-offset:-4px}
+      #ym-mod-panel-btn .ym-mod-label {color:inherit; font:inherit}
       #ym-mod-panel-btn svg { width: 20px; height: 20px; flex-shrink: 0; }
       #ym-mod-panel-wrap.ym-collapsed { padding: 4px 8px 6px 8px; }
       #ym-mod-panel-wrap.ym-collapsed #ym-mod-panel-btn { justify-content: center; padding: 10px 0; }
@@ -1200,6 +1302,18 @@
       #ym-mod-drawer .ym-toggle-row input::after {content:""; display:block; width:16px; height:16px;
         border-radius:50%; background:white; transition:transform .18s}
       #ym-mod-drawer .ym-toggle-row input:checked::after {transform:translateX(16px); background:#171717}
+      [data-ym-bg], [data-ym-bg] [class*="Content_main__"] {
+        background:var(--ym-mod-bg)!important;
+        color:var(--ym-controls-color-primary-text-enabled_variant);
+      }
+      #ym-bg-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
+      #ym-bg-grid button {padding:6px 6px 9px; border-radius:14px; color:#f6f6f6; background:#26262c;
+        border:1px solid transparent; font:600 13px/18px "Segoe UI",sans-serif}
+      #ym-bg-grid button:hover {background:#323239}
+      #ym-bg-grid button[aria-pressed=true] {border-color:#ffdb4d; background:#352f20; color:#ffdf68}
+      #ym-bg-grid span {display:block; height:48px; border-radius:9px; margin-bottom:7px}
+      #ym-bg-grid [data-bg=custom] {grid-column:1/-1}
+      #ym-bg-error {color:#ffb6aa; font-size:13px}
       #ym-font-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
       #ym-font-grid button {border-radius:13px; background:#26262c; border:1px solid transparent;
         text-align:left; color:white; min-width:0; padding:12px 10px; transition:background .15s}
@@ -1213,9 +1327,9 @@
         overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
       #ym-font-grid [data-font=pressstart] span {font-size:13px}
       #ym-font-grid [data-font=caveat] span {font-size:22px; font-weight:600}
-      #ym-font-upload {width:100%; margin-top:10px; padding:10px; background:none; color:#ffdb4d;
+      #ym-font-upload, #ym-bg-upload {width:100%; margin-top:10px; padding:10px; background:none; color:#ffdb4d;
         border:1px dashed #71633c; border-radius:12px; font-weight:600}
-      #ym-font-upload:hover {background:#302b20}
+      #ym-font-upload:hover, #ym-bg-upload:hover {background:#302b20}
       #ym-font-message {color:#ffb6aa; font-size:13px}
       .ym-font-note {color:#aeacb6; font-size:12px; line-height:1.45; margin:8px 0}
       #ym-empty {text-align:center; color:#aaa; padding:20px}
@@ -1278,7 +1392,22 @@
         </label>
         <div class="ym-drawer-body">
           <div id="ym-empty" hidden>Ничего не найдено</div>
-          <div class="ym-acc open" data-acc="fonts" data-keywords="майнкрафт minecraft пиксель от руки классика cyberpunk шрифты оформление">
+          <div class="ym-acc" data-acc="background" data-keywords="обои фон тема оформление черный белый картинка">
+            <button type="button" class="ym-acc-head">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="m3 17 5-4 4 3 5-6 4 5"/></svg>
+              <span>Фон приложения</span>
+              <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="ym-acc-content">
+              <div id="ym-bg-grid"></div>
+              <input hidden type="file" id="ym-bg-file" accept="image/jpeg,image/png,image/webp"/>
+              <button type="button" id="ym-bg-upload">＋ Загрузить свой фон</button>
+              <div class="ym-font-note">JPG, PNG или WebP до 10 МБ. Картинка хранится на этом устройстве.</div>
+              <button hidden type="button" class="ym-small-btn" id="ym-bg-remove">Удалить картинку</button>
+              <div id="ym-bg-error" role="status"></div>
+            </div>
+          </div>
+          <div class="ym-acc" data-acc="fonts" data-keywords="майнкрафт minecraft пиксель от руки классика cyberpunk шрифты оформление">
             <button type="button" class="ym-acc-head">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7V4h16v3M12 4v16M8 20h8"/></svg>
               <span>Шрифт приложения</span>
@@ -1631,6 +1760,7 @@
     document.getElementById('ym-hide-promo').checked = !!cfg.hidePromo;
     document.getElementById('ym-custom-css').value = cfg.customCss || '';
 
+    drawer.querySelector('[data-acc="fonts"]').classList.remove('open');
     updateDiscordStatusUi();
     renderUpdateButton();
     requestAnimationFrame(() => {
@@ -1698,6 +1828,7 @@
     if (window.location.hostname !== 'music-application.localhost') return;
     ensureModPanelStyles();
 
+    syncBackground();
     const navbar = document.querySelector('[class*="NavbarDesktop_root"]');
     if (!navbar) return;
 
@@ -1706,11 +1837,11 @@
       wrap = document.createElement('div');
       wrap.id = 'ym-mod-panel-wrap';
       wrap.innerHTML = `
-        <button id="ym-mod-panel-btn" type="button" title="Мод панель">
+        <button id="ym-mod-panel-btn" type="button" aria-label="Мод-панель" title="Мод-панель">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
           </svg>
-          <span class="ym-mod-label">Мод панель</span>
+          <span class="ym-mod-label">Мод-панель</span>
         </button>
       `;
       wrap.querySelector('#ym-mod-panel-btn').addEventListener('click', openModDrawer);
@@ -1855,6 +1986,9 @@
       checkAppUpdate(true);
       applyMods(loadModsConfig());
       initFonts();
+      mediaStore(undefined, 'background').then(saved => {
+        if (saved && !backgroundRequest) setBackground(saved.id, saved.file, true);
+      }).catch(() => {});
       injectModPanelButton();
       const obs = new MutationObserver(scheduleInjectUi);
       obs.observe(document.body, { childList: true, subtree: true });
