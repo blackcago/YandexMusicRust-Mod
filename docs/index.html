@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Яндекс Музыка мод для Windows — YandexMusicRust-Mod</title>
+  <meta name="description" content="Неофициальный мод-клиент Яндекс Музыки для Windows 10/11: свои фоны, шрифты, CSS и Discord Rich Presence. Установщик, исходники и документация на GitHub.">
+  <link rel="canonical" href="https://blackcago.github.io/YandexMusicRust-Mod/">
+  <style>
+    :root{color-scheme:dark;--bg:#141318;--card:#201e26;--ink:#f7f5fa;--muted:#c7c0d0;--accent:#ffdd5e;--line:#45404f;font:100%/1.6 system-ui,sans-serif}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% 0%,#35304a 0%,var(--bg) 42%);color:var(--ink)}main,footer{max-width:60rem;margin:auto;padding:2rem clamp(1.25rem,5vw,3rem)}
+    h1{font-size:clamp(2.4rem,7vw,4.2rem);line-height:1.04;margin:.5rem 0 1.2rem;max-width:17ch}h2{line-height:1.2;margin:0 0 .65rem}p,li{max-width:65ch}p{margin:.5rem 0 1rem}.eyebrow{color:var(--accent);font-weight:750}.lead{font-size:1.15rem;color:var(--muted)}
+    nav{display:flex;flex-wrap:wrap;gap:.55rem;margin:1.4rem 0}a{color:var(--accent)}a:focus-visible{outline:2px solid white;outline-offset:3px}.button{display:inline-block;padding:.65rem .95rem;border:1px solid var(--line);border-radius:.6rem;font-weight:650} .primary{color:#241b00;background:var(--accent);border-color:var(--accent);text-decoration:none}
+    section{margin-top:2rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.75rem;margin:.9rem 0 1.5rem}.card{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1rem}.card p{margin:0;color:var(--muted)}h3{margin:0 0 .25rem;font-size:1rem}footer{padding-top:.75rem;color:var(--muted);font-size:.92rem}code{overflow-wrap:anywhere}
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">YandexMusicRust-Mod · Windows 10/11 x64</p>
+      <h1>Яндекс Музыка мод для Windows</h1>
+      <p class="lead">Неофициальный клиент Яндекс Музыки с мод-панелью: меняйте фон и шрифт, настраивайте оформление через CSS и показывайте текущий трек в Discord.</p>
+      <nav aria-label="Скачать и открыть проект">
+        <a class="button primary" href="https://github.com/blackcago/YandexMusicRust-Mod/releases/latest">Скачать для Windows</a>
+        <a class="button" href="https://github.com/blackcago/YandexMusicRust-Mod">Репозиторий на GitHub</a>
+        <a class="button" href="https://github.com/blackcago/YandexMusicRust-Mod/blob/main/README.en.md" hreflang="en" lang="en">English README</a>
+      </nav>
+    </header>
+    <section aria-labelledby="features">
+      <h2 id="features">Что есть в мод-панели</h2>
+      <div class="grid">
+        <div class="card"><h3>Фоны и шрифты</h3><p>Выберите готовое оформление или загрузите свою картинку и шрифт.</p></div>
+        <div class="card"><h3>Discord Rich Presence</h3><p>Показывайте текущий трек и прогресс воспроизведения в статусе Discord.</p></div>
+        <div class="card"><h3>Свой CSS</h3><p>Меняйте оформление без пересборки клиента. Пример есть в README.</p></div>
+      </div>
+    </section>
+    <section aria-labelledby="install">
+      <h2 id="install">Как установить</h2>
+      <ol>
+        <li>Откройте <a href="https://github.com/blackcago/YandexMusicRust-Mod/releases/latest">последний релиз на GitHub</a> и скачайте <code>YandexMusic-Setup.exe</code> из раздела Assets.</li>
+        <li>Запустите установщик. Если WebView2 отсутствует, установите <a href="https://developer.microsoft.com/microsoft-edge/webview2/">Microsoft Edge WebView2 Runtime</a>.</li>
+        <li>Войдите в Яндекс Музыку и откройте «Мод-панель» в левом меню.</li>
+      </ol>
+    </section>
+    <section aria-labelledby="rust">
+      <h2 id="rust">Что написано на Rust</h2>
+      <p>Rust отвечает за окно, системный трей и интеграцию с Discord. Интерфейс работает в WebView2. Инструкции по сборке и созданию своего мода находятся в <a href="https://github.com/blackcago/YandexMusicRust-Mod/blob/main/README.md">README проекта</a>.</p>
+    </section>
+  </main>
+  <footer>Неофициальный проект. Не связан с Яндексом.</footer>
+</body>
+</html>
