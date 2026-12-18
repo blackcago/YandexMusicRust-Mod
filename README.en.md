@@ -22,7 +22,16 @@ Rust handles the window, system tray, and Discord integration. The interface run
 | Falling snow | Set the number of snowflakes and their speed |
 | Discord | Show the current track, playback progress, and paused status |
 | Move tracks | Add tracks from a playlist or album page to Liked Tracks |
-| Tools and CSS | Hide promotional elements, change the appearance, or open DevTools |
+| Tools and CSS | Hide promotional elements or change the appearance |
+| Navigation and playback | Hide podcasts and books, customize My Wave animations and startup playback, change cover art and artist visibility |
+| Keyboard shortcuts | Use Alt + M for the panel, Alt + Space to play or pause and Alt + Left or Right to switch tracks in the active window |
+| Window and system | Keep the window on top, exit on close, start with Windows or disable hardware acceleration |
+| Updates and developer mode | Switch to manual updates or enable DevTools |
+| About and other settings | View the version, visit GitHub or open config.json |
+
+**Ynison Remote** allows native Yandex device sync when available for your account and subscription. Restart the client from the tray after changing Ynison, developer mode or hardware acceleration.
+
+**Last.fm** is opt-in. Create a [Last.fm API account](https://www.last.fm/api/account/create), enter your API key and shared secret in the scrobbling panel, authorize in your browser and confirm in the panel. Enable scrobbling to send the artist, track and start time after half the track or four minutes, whichever comes first. Tracks of 30 seconds or less are skipped. Windows DPAPI protects saved credentials. Disconnect to delete local keys.
 
 ### App background
 

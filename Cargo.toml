@@ -1,9 +1,12 @@
 [package]
 name = "yandex-music"
-version = "5.135.0"
+version = "5.136.0"
 edition = "2021"
 
 [dependencies]
+md-5 = "0.10"
+url = "2"
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography"] }
 sha2 = "0.10"
 tao = "0.30"
 wry = "0.47"

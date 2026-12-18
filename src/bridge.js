@@ -248,6 +248,9 @@
 
   function loadModsConfig() {
     const defaults = {
+      showPodcasts: true,
+      ynison: true,
+      shortcuts: true,
       downloadScope: 'current',
       downloadQuality: 'max',
       downloadDir: '',
@@ -267,6 +270,20 @@
     return defaults;
   }
 
+  // Only opt out of the built-in Ynison connection. The service controls eligibility.
+  if (location.hostname === 'music-application.localhost' && !loadModsConfig().ynison) {
+    const NativeSocket = window.WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(url, ...args) {
+        const host = new URL(url, location.href).hostname;
+        if (/(^|\.)ynison\.music\.yandex\.(ru|com|kz|by)$/.test(host)) {
+          throw new DOMException('Ynison отключён в мод-панели', 'SecurityError');
+        }
+        super(url, ...args);
+      }
+    };
+  }
+
   function saveModsConfig(cfg) {
     try {
       window.localStorage.setItem(MODS_STORAGE_KEY, JSON.stringify(cfg));
@@ -282,6 +299,14 @@
       document.head.appendChild(styleEl);
     }
     const rules = [];
+    if (!cfg.showPodcasts) rules.push('[class*="NavbarDesktop_root"] :is(a[href^="/non-music"],li:has(a[href^="/non-music"])) {display:none!important}');
+    if (cfg.staticWave) rules.push('[class*="VibeBlock_vibeAnimation"],[class*="VibePage_vibeAnimation"],[class*="VibeAnimation_root"] {visibility:hidden!important}');
+    if (cfg.dimWave) rules.push('[class*="VibeAnimation_root"] {filter:saturate(.4) brightness(.65)!important}');
+    if (cfg.hideWaveSettings) rules.push('[class*="VibeBlock_settingsButton"] {display:none!important}');
+    const cover = '[class*="PlayerBarDesktopWithBackgroundProgressBar_cover"]';
+    if (cfg.roundArt) rules.push(cover + ', '+cover+' img {border-radius:50%!important;overflow:hidden}');
+    if (cfg.hideArt) rules.push(cover + ' {display:none!important}');
+    if (cfg.hideArtists) rules.push('[class*="PlayerBarDesktopWithBackgroundProgressBar_artists"] {display:none!important}');
     if (cfg.hidePromo) {
       rules.push(
         '[class*="Paywall"], [class*="PlusBadge"], [class*="PromoBanner"], [class*="DonationBanner"] { display: none !important; }'
@@ -773,7 +798,221 @@
     showBackground();
   }
 
+  // Settings that affect Windows are persisted by the Rust host.
+  const nativePrefs = { ...runtime.preferences };
+  // WebView2 reuses the initial runtime snapshot on a page reload.
+  function refreshPreferences() {
+    invoke('desktop:preferences:get').then(saved => {
+      if (!saved) return;
+      Object.assign(nativePrefs, saved);
+      for (const [key, value] of Object.entries(saved)) {
+        const input = document.getElementById('ym-pref-' + key);
+        if (input && !input.disabled) input.checked = value;
+      }
+    });
+  }
+  let scrobbleSession = null;
+  let lastfmName = '';
+  let lastfmPending = false;
+  const controls = {
+    library: ['Меню и разделы', 'M3 5h18M3 12h18M3 19h18', [
+      ['showPodcasts','Показывать «Подкасты и книги»'],
+    ]],
+    shortcuts: ['Горячие клавиши','M2 5h20v14H2zM6 9h1m4 0h1m4 0h1M7 15h10', [
+      ['shortcuts','Включить в окне приложения'],
+    ]],
+    animation: ['Анимация Моей волны','M2 12h3l3-9 5 18 4-14 2 5h3', [
+      ['staticWave','Скрыть анимацию'],['dimWave','Приглушить цвета'],
+    ]],
+    wave: ['Поведение Моей волны','M6 4l13 8-13 8z', [
+      ['autoWave','Запускать волну при старте'],['hideWaveSettings','Скрыть кнопку настройки волны'],
+    ]],
+    player: ['Панель плеера','M3 6h18v12H3zM7 10v4m4-4v4m4-2h3', [
+      ['roundArt','Круглая обложка'],['hideArt','Скрыть обложку'],['hideArtists','Скрыть имена исполнителей'],
+    ]],
+    window: ['Поведение окна','M3 4h18v16H3zM3 9h18M6 6.5h1', [
+      ['alwaysOnTop','Поверх других окон','native'],['quitOnClose','Выход вместо сворачивания в трей','native'],
+    ]],
+    lastfm: ['Скробблинг · Last.fm','M2 12h4l3-7 5 14 3-7h5', [
+      ['scrobble','Отправлять прослушивания'],
+    ]],
+    system: ['Системные настройки','M3 4h18v12H3zM12 16v4m-5 0h10', [
+      ['autostart','Запускать при входе в Windows','native'],['disableGpu','Отключить аппаратное ускорение','native'],
+    ]],
+    ynison: ['Ynison Remote','M3 4h12v13H3zM18 8h4v13h-4zM6 20h6', [
+      ['ynison','Разрешить синхронизацию устройств'],
+    ]],
+    developer: ['Режим разработчика','M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18', [
+      ['developer','Разрешить DevTools','native'],
+    ]],
+    updates: ['Обновления','M20 6v6h-6M4 18v-6h6M20 12a8 8 0 0 0-14-5M4 12a8 8 0 0 0 14 5', [
+      ['manualUpdates','Проверять только вручную','native'],
+    ]],
+    about: ['О приложении','M12 11v6m0-10v.2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0', []],
+    other: ['Остальные настройки','M4 3h10l6 6v12H4zM14 3v6h6M8 13h8m-8 4h6', []],
+  };
+
+  function extraCards() {
+    const button = (key, label) => `<button type="button" class="ym-small-btn" id="ym-${key}">${label}</button>`;
+    const details = {
+      shortcuts: 'Alt + M — мод-панель<br>Alt + пробел — пауза / продолжить<br>Alt + ← / → — предыдущий / следующий трек',
+      wave: 'Автозапуск сработает, если при открытии есть кнопка волны и музыка ещё не играет.',
+      system: 'Настройка ускорения вступит в силу после полного выхода и запуска приложения.',
+      ynison: 'Для управления с другого устройства войдите в тот же аккаунт Яндекса. Доступность зависит от подписки и поддержки сервиса. Изменение вступит в силу после перезапуска.',
+      developer: 'После изменения перезапустите приложение через трей.' +
+        (runtime.preferences?.developer ? button('open-devtools','Открыть DevTools') : ''),
+      updates: `Установлена версия ${runtime.version}` + button('check-now','Проверить и установить'),
+      about: `Яндекс Музыка · Rust Mod ${runtime.version}<br>Windows x64 · WebView2 · ${runtime.branch || ''}` +
+        button('project','Проект на GitHub'),
+      other: 'В config.json находятся идентификаторы клиента. Не публикуйте его содержимое.' +
+        button('config','Открыть config.json'),
+      lastfm: `<div id="ym-fm-status" role="status"></div>
+        <div id="ym-fm-fields">
+          Зарегистрируйте своё приложение на Last.fm и введите его ключи.
+          ${button('fm-site','Получить ключи Last.fm')}
+          <input class="ym-input" id="ym-fm-key" placeholder="API key" autocomplete="off">
+          <input class="ym-input" id="ym-fm-secret" type="password" placeholder="Shared secret" autocomplete="off">
+          ${button('fm-start','Войти через Last.fm')}
+        </div>
+        ${button('fm-finish','Я подтвердил доступ')}
+        ${button('fm-disconnect','Отключить и удалить ключи')}
+        При включении отправляются название трека, исполнитель и время начала прослушивания.`,
+    };
+    return Object.entries(controls).map(([id,[label,path,rows]]) =>
+      `<div class="ym-acc" data-acc="${id}">
+        <button type="button" class="ym-acc-head">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>
+          <span>${label}</span>
+          <svg class="ym-acc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="ym-acc-content">
+          ${rows.map(([key,title]) => `<label class="ym-toggle-row"><span>${title}</span><input type="checkbox" id="ym-pref-${key}"></label>`).join('')}
+          ${details[id] ? `<div class="ym-pref-details">${details[id]}</div>` : ''}
+        </div>
+      </div>`).join('');
+  }
+
+  function setupPreferences(drawer) {
+    const get = id => drawer.querySelector('#ym-' + id);
+    for (const [,,rows] of Object.values(controls)) {
+      for (const [key,,native] of rows) {
+        const input = get('pref-' + key);
+        input.checked = !!(native ? nativePrefs : loadModsConfig())[key];
+        input.onchange = async () => {
+          if (!native) {
+            saveModsConfig({...loadModsConfig(), [key]:input.checked});
+            if (key === 'scrobble') scrobbleSession = null;
+            return;
+          }
+          const next = {...nativePrefs, [key]:input.checked};
+          const group = Object.values(controls).flatMap(c=>c[2]).filter(r=>r[2]).map(r=>get('pref-'+r[0]));
+          group.forEach(el => el.disabled = true);
+          const result = await invoke('desktop:preferences', next);
+          group.forEach(el => el.disabled = false);
+          if (result?.ok) Object.assign(nativePrefs, next);
+          else {
+            input.checked = !!nativePrefs[key];
+            updateNotice('Не удалось сохранить настройку Windows', true);
+          }
+        };
+      }
+    }
+    get('check-now').onclick = handleHeaderUpdateClick;
+    get('config').onclick = () => send('desktop:config:open');
+    get('project').onclick = () => send('desktop:open-external','https://github.com/blackcago/YandexMusicRust-Mod');
+    get('fm-site').onclick = () => send('desktop:open-external','https://www.last.fm/api/account/create');
+    for (const action of ['start','finish','disconnect']) {
+      get('fm-'+action).onclick = async () => {
+        const payload = {action};
+        if (action === 'start') {
+          payload.key = get('fm-key').value;
+          payload.secret = get('fm-secret').value;
+          get('fm-secret').value = '';
+        }
+        get('fm-'+action).disabled = true;
+        renderLastfm('Подождите…');
+        await lastfm(payload);
+        get('fm-'+action).disabled = false;
+      };
+    }
+    renderLastfm();
+  }
+
+  function renderLastfm(message) {
+    const el = id => document.getElementById('ym-'+id);
+    if (!el('fm-status')) return;
+    el('fm-status').textContent = message || (lastfmName ? 'Подключён профиль ' + lastfmName :
+      lastfmPending ? 'Подтвердите доступ в браузере' : 'Нет подключения');
+    el('fm-fields').hidden = !!lastfmName || lastfmPending;
+    el('fm-finish').hidden = !lastfmPending;
+    el('fm-disconnect').hidden = !lastfmName && !lastfmPending;
+    el('pref-scrobble').disabled = !lastfmName;
+  }
+
+  async function lastfm(payload) {
+    const result = await invoke('desktop:lastfm',payload);
+    if (!result || result.error) return renderLastfm(result?.error || 'Нет ответа');
+    lastfmName = result.name || '';
+    lastfmPending = !!result.pending;
+    if (payload.action === 'disconnect') {
+      scrobbleSession = null;
+      saveModsConfig({...loadModsConfig(),scrobble:false});
+      document.getElementById('ym-pref-scrobble').checked = false;
+      document.getElementById('ym-fm-key').value = '';
+    }
+    renderLastfm(payload.action === 'scrobble' ? 'Отправлено в Last.fm' : '');
+  }
+
+  function countListening() {
+    if (!lastfmName || !loadModsConfig().scrobble) return;
+    const {artist,title,duration,isPlaying,position} = trackState;
+    const now = Date.now();
+    const key = JSON.stringify([artist,title]);
+    if (!artist || !title || duration <= 30) { scrobbleSession = null; return; }
+    if (scrobbleSession?.key !== key || (scrobbleSession.sent && position < 3 && scrobbleSession.position > duration - 5)) {
+      scrobbleSession = {key, started:String(Math.floor(now/1000)), last:now, seconds:0};
+    }
+    const session = scrobbleSession;
+    if (isPlaying && !session.playing && !session.seconds) session.started = String(Math.floor(now/1000));
+    if (isPlaying && session.playing) session.seconds += Math.min(2, (now-session.last)/1000);
+    Object.assign(session,{last:now,playing:isPlaying,position});
+    if (!session.sent && session.seconds >= Math.min(240,duration/2)) {
+      session.sent = true;
+      lastfm({action:'scrobble',artist,track:title,timestamp:session.started});
+    }
+  }
+
+  function initPreferences() {
+    refreshPreferences();
+    lastfm({action:'status'});
+    setInterval(countListening,1000);
+    window.addEventListener('keydown', e => {
+      if (!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || e.repeat ||
+          e.target.closest?.('input:not([type=checkbox]):not([type=range]),textarea,select,[contenteditable=true]') || !loadModsConfig().shortcuts) return;
+      const action = {ArrowLeft:'MOVE_BACKWARD',ArrowRight:'MOVE_FORWARD',Space:trackState.isPlaying?'PAUSE':'PLAY'}[e.code];
+      if (!action && e.code !== 'KeyM') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (action) window.__ymDispatch('desktop:player:action',action);
+      else if (document.querySelector('#ym-mod-drawer.open')) closeModDrawer();
+      else openModDrawer();
+    }, true);
+    if (loadModsConfig().autoWave && !sessionStorage.getItem('ym-wave-started')) {
+      sessionStorage.setItem('ym-wave-started','1');
+      let tries = 0;
+      const timer = setInterval(() => {
+        const button = document.querySelector('button[class*="VibeBlock_playButton"],[class*="VibeBlock_playButton"] button');
+        if (trackState.isPlaying || !loadModsConfig().autoWave || ++tries > 20) clearInterval(timer);
+        else if (button && !button.disabled && button.getClientRects().length) {
+          clearInterval(timer);
+          button.click();
+        }
+      },500);
+    }
+  }
+
   function setupDrawer(drawer) {
+    setupPreferences(drawer);
     setupBackgrounds(drawer);
     const grid = drawer.querySelector('#ym-font-grid');
     for (const [id, label, name] of [...presets, ['custom', 'Свой файл', '']]) {
@@ -1306,6 +1545,10 @@
         background:var(--ym-mod-bg)!important;
         color:var(--ym-controls-color-primary-text-enabled_variant);
       }
+      #ym-mod-drawer .ym-pref-details {font-size:13px; color:#c0c0c7; line-height:1.55; overflow-wrap:anywhere}
+      #ym-mod-drawer .ym-pref-details :is(input,button) {margin:6px 0; width:100%; display:block; box-sizing:border-box}
+      #ym-mod-drawer .ym-toggle-row {gap:12px}
+      #ym-fm-status {color:#ffdc63; margin-bottom:8px}
       #ym-bg-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
       #ym-bg-grid button {padding:6px 6px 9px; border-radius:14px; color:#f6f6f6; background:#26262c;
         border:1px solid transparent; font:600 13px/18px "Segoe UI",sans-serif}
@@ -1487,7 +1730,7 @@
           </div>
 
           <!-- 3. Интеграция с Discord -->
-          <div class="ym-acc" data-acc="discord">
+          <div class="ym-acc" data-acc="discord" data-keywords="Discord RPC">
             <button class="ym-acc-head" type="button">
               <svg width="18" height="14" viewBox="0 0 127.14 96.36" fill="#5865f2"><path d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83A97.68,97.68,0,0,0,49,6.83,72.37,72.37,0,0,0,45.64,0,105.89,105.89,0,0,0,19.39,8.09C2.79,32.65-1.71,56.6.54,80.21h0A105.73,105.73,0,0,0,32.71,96.36,77.7,77.7,0,0,0,39.6,85.25a68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1A105.25,105.25,0,0,0,126.6,80.22h0C129.24,52.84,122.09,29.11,107.7,8.07ZM42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,46,53.89,53,48.84,65.69,42.45,65.69Zm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,46,96.12,53,91.08,65.69,84.69,65.69Z"/></svg>
               <span>Интеграция с Discord</span>
@@ -1541,11 +1784,12 @@
               <textarea id="ym-custom-css" class="ym-input" style="min-height:74px;margin-top:6px;font-family:Consolas,monospace;font-size:12px;" placeholder="/* Custom CSS */"></textarea>
               <div style="display:flex;gap:6px;margin-top:8px;">
                 <button class="ym-small-btn" id="ym-save-css" style="flex:1;">Применить CSS</button>
-                <button class="ym-small-btn" id="ym-open-devtools">DevTools</button>
+
                 <button class="ym-small-btn" id="ym-reload-app">↻</button>
               </div>
             </div>
           </div>
+          ${extraCards()}
         </div>
 
         <div class="ym-drawer-foot">
@@ -1983,7 +2227,8 @@
     document.documentElement.style.backgroundColor = theme === 'light' ? '#FFFFFF' : '#000000';
 
     if (window.location.hostname === 'music-application.localhost') {
-      checkAppUpdate(true);
+      initPreferences();
+      if (!nativePrefs.manualUpdates) checkAppUpdate(true);
       applyMods(loadModsConfig());
       initFonts();
       mediaStore(undefined, 'background').then(saved => {

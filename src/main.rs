@@ -3,6 +3,8 @@
 mod app_bundle;
 mod discord_rpc;
 mod update;
+mod preferences;
+mod lastfm;
 
 use app_bundle::AppBundle;
 use discord_rpc::DiscordRpc;
@@ -52,6 +54,7 @@ struct DeviceInfo {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeInfo {
+    preferences: preferences::Preferences,
     version: String,
     branch: String,
     platform: String,
@@ -411,7 +414,10 @@ fn main() -> wry::Result<()> {
         .take(50)
         .collect::<String>();
 
+    let mut prefs = preferences::Preferences::load();
+    let lastfm_lock = Arc::new(Mutex::new(()));
     let runtime_info = RuntimeInfo {
+        preferences: prefs,
         version: APP_VERSION.to_string(),
         branch: APP_BRANCH.to_string(),
         platform: "win32".to_string(),
@@ -439,6 +445,7 @@ fn main() -> wry::Result<()> {
 
     let window = WindowBuilder::new()
         .with_title("Яндекс Музыка")
+        .with_always_on_top(prefs.always_on_top)
         .with_decorations(false)
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
         .with_min_inner_size(LogicalSize::new(768.0, 650.0))
@@ -498,13 +505,20 @@ fn main() -> wry::Result<()> {
     let proxy_nav = proxy.clone();
 
     let webview = WebViewBuilder::with_web_context(&mut web_context)
-        .with_additional_browser_args("--disable-web-security")
-        .with_devtools(true)
+        .with_additional_browser_args(if prefs.disable_gpu {
+            "--disable-web-security --disable-gpu"
+        } else {
+            "--disable-web-security"
+        })
+        .with_devtools(prefs.developer)
         .with_custom_protocol("music-application".into(), move |_webview_id, request| {
             serve_app_request(&bundle_proto, request)
         })
         .with_initialization_script(&init_script)
         .with_ipc_handler(move |req| {
+            if req.uri().host() != Some("music-application.localhost") {
+                return;
+            }
             let _ = proxy_ipc.send_event(UserEvent::Ipc(req.body().to_string()));
         })
         .with_navigation_handler(move |url| {
@@ -544,7 +558,11 @@ fn main() -> wry::Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                window.set_visible(false);
+                if prefs.quit_on_close {
+                    *control_flow = ControlFlow::Exit;
+                } else {
+                    window.set_visible(false);
+                }
             }
             Event::UserEvent(UserEvent::Navigate(url)) => {
                 let _ = webview.load_url(&url);
@@ -623,11 +641,41 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                         }
+                        "desktop:preferences:get" => {
+                            if let Some(id) = msg.id {
+                                resolve_ipc_value(&webview, id, &json!(prefs));
+                            }
+                        }
+                        "desktop:preferences" => {
+                            if let Some(id) = msg.id {
+                                let ok = msg.payload.and_then(|v| serde_json::from_value::<preferences::Preferences>(v).ok())
+                                    .filter(|next| next.save(prefs).is_ok());
+                                if let Some(next) = ok {
+                                    prefs = next;
+                                    window.set_always_on_top(prefs.always_on_top);
+                                }
+                                resolve_ipc_value(&webview, id, &json!({"ok":ok.is_some()}));
+                            }
+                        }
+                        "desktop:config:open" => {
+                            let _ = Command::new("notepad.exe").arg(data_dir().join("config.json")).spawn();
+                        }
+                        "desktop:lastfm" => {
+                            if let (Some(id), Some(payload)) = (msg.id, msg.payload) {
+                                let events = proxy.clone();
+                                let lock = lastfm_lock.clone();
+                                std::thread::spawn(move || {
+                                    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                    let result = lastfm::handle(payload).unwrap_or_else(|e| json!({"error":e}));
+                                    let _ = events.send_event(UserEvent::ResolveIpc(id, result));
+                                });
+                            }
+                        }
                         "desktop:app:update" => {
                             use std::sync::atomic::Ordering;
                             if let Some(id) = msg.id {
                                 let startup = msg.payload.as_ref().and_then(|p| p["startup"].as_bool()) == Some(true);
-                                if !update::installed() || (startup && startup_checked)
+                                if !update::installed() || (startup && (startup_checked || prefs.manual_updates))
                                     || updating.swap(true, Ordering::AcqRel)
                                 {
                                     resolve_ipc_value(&webview, id, &json!({"skipped": true}));
@@ -653,13 +701,17 @@ fn main() -> wry::Result<()> {
                                 });
                             }
                         }
-                        "desktop:devtools:open" => unsafe {
+                        "desktop:devtools:open" if prefs.developer => unsafe {
                             if let Ok(core) = webview.controller().CoreWebView2() {
                                 let _ = core.OpenDevToolsWindow();
                             }
                         },
                         "desktop:window:close" | "desktop:common:window:close" => {
-                            window.set_visible(false);
+                            if prefs.quit_on_close {
+                                *control_flow = ControlFlow::Exit;
+                            } else {
+                                window.set_visible(false);
+                            }
                         }
                         "desktop:player:state" => {
                             if let Some(Value::Object(map)) = msg.payload {
