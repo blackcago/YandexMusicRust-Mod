@@ -1,0 +1,48 @@
+name: Windows setup and release 5.136.0
+on:
+  push:
+    branches: [publish-5.136.0]
+permissions: {}
+env:
+  URL: https://raw.githubusercontent.com/blackcago/YandexMusicRust-Mod/4ae5a91a2f841781e96673262ec7c7777a994e2b/YandexMusic-Setup.exe
+  SHA: e5466f6de4f52bdd2130f610e3337a123735d781e12d38fb092923d773c0bc45
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify unattended upgrade and restart
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'YandexMusic-Setup.exe'
+          Invoke-WebRequest $env:URL -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne $env:SHA) { throw 'Checksum mismatch' }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\YandexMusicRust'
+          New-Item -ItemType Directory -Path "$dir\assets" -Force | Out-Null
+          Set-Content "$dir\assets\user.txt" 'preserve'
+          Set-Content "$dir\yandex-music.exe" 'previous'
+          $parent = Start-Process powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep 3' -PassThru
+          $proc = Start-Process $setup -ArgumentList "--update $($parent.Id)" -PassThru
+          if (!$proc.WaitForExit(60000)) { throw 'Setup timeout' }
+          if ($proc.ExitCode -ne 0) { throw 'Setup failed' }
+          if ((Get-Content "$dir\assets\user.txt") -ne 'preserve') { throw 'File lost' }
+          if ((Get-Item "$dir\yandex-music.exe").VersionInfo.ProductVersion -notlike '5.136.0*') { throw 'Version mismatch' }
+          Start-Sleep 5
+          $client = Get-Process -Name yandex-music -ErrorAction Stop
+          if ($client.Path -ne "$dir\yandex-music.exe") { throw 'Client path mismatch' }
+          $client | Select-Object Name,Id,Path
+  publish:
+    needs: smoke
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify installer
+        run: |
+          curl -fsSL "$URL" -o YandexMusic-Setup.exe
+          echo "$SHA  YandexMusic-Setup.exe" | sha256sum -c -
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v5.136.0 YandexMusic-Setup.exe --verify-tag -R blackcago/YandexMusicRust-Mod --title 'Yandex Music Mod 5.136.0' --notes 'Новые разделы мод-панели для горячих клавиш, Моей волны, плеера, окна, Windows и обновлений. Добавлены скробблинг Last.fm с собственными ключами, переключатель встроенной синхронизации Ynison и режим разработчика. Инструкции — в README.'
