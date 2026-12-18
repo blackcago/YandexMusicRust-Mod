@@ -1,9 +1,10 @@
 [package]
 name = "yandex-music"
-version = "5.133.1"
+version = "5.134.0"
 edition = "2021"
 
 [dependencies]
+sha2 = "0.10"
 tao = "0.30"
 wry = "0.47"
 tray-icon = "0.19"

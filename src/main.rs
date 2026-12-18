@@ -2,6 +2,7 @@
 
 mod app_bundle;
 mod discord_rpc;
+mod update;
 
 use app_bundle::AppBundle;
 use discord_rpc::DiscordRpc;
@@ -530,6 +531,8 @@ fn main() -> wry::Result<()> {
 
     install_origin_rewriter(&webview);
 
+    let mut startup_checked = false;
+    let updating = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut is_playing = false;
 
     event_loop.run(move |event, _, control_flow| {
@@ -620,76 +623,32 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                         }
-                        "desktop:app:apply-update" => {
+                        "desktop:app:update" => {
+                            use std::sync::atomic::Ordering;
                             if let Some(id) = msg.id {
-                                let payload = msg.payload.unwrap_or(Value::Null);
-                                let url = payload
-                                    .get("url")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let file_name = payload
-                                    .get("fileName")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("update.exe")
-                                    .to_string();
-                                let proxy_bg = proxy.clone();
+                                let startup = msg.payload.as_ref().and_then(|p| p["startup"].as_bool()) == Some(true);
+                                if !update::installed() || (startup && startup_checked)
+                                    || updating.swap(true, Ordering::AcqRel)
+                                {
+                                    resolve_ipc_value(&webview, id, &json!({"skipped": true}));
+                                    return;
+                                }
+                                startup_checked = true;
+                                let busy = updating.clone();
+                                let events = proxy.clone();
                                 std::thread::spawn(move || {
-                                    let tmp_dir = std::env::temp_dir().join("YandexMusicRustUpdate");
-                                    let _ = fs::create_dir_all(&tmp_dir);
-                                    let safe = sanitize_filename(&file_name);
-                                    let dl_path = tmp_dir.join(&safe);
-                                    let status = Command::new("curl.exe")
-                                        .args([
-                                            "-s",
-                                            "-L",
-                                            "--fail",
-                                            "-H",
-                                            "User-Agent: YandexMusicRust",
-                                            "-o",
-                                            &dl_path.to_string_lossy(),
-                                            &url,
-                                        ])
-                                        .creation_flags(CREATE_NO_WINDOW)
-                                        .status();
-                                    match status {
-                                        Ok(s) if s.success() => {
-                                            let lower = safe.to_lowercase();
-                                            if lower.contains("setup") {
-                                                let _ = Command::new(&dl_path).spawn();
-                                            } else if let Ok(cur_exe) = std::env::current_exe() {
-                                                let bat_path = tmp_dir.join("apply_update.bat");
-                                                let bat = format!(
-                                                    "@echo off\r\ntimeout /t 2 /nobreak >nul\r\ncopy /Y \"{}\" \"{}\"\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
-                                                    dl_path.to_string_lossy(),
-                                                    cur_exe.to_string_lossy(),
-                                                    cur_exe.to_string_lossy()
-                                                );
-                                                let _ = fs::write(&bat_path, bat);
-                                                let _ = Command::new("cmd")
-                                                    .args(["/C", &bat_path.to_string_lossy()])
-                                                    .creation_flags(CREATE_NO_WINDOW)
-                                                    .spawn();
-                                            }
-                                            let _ = proxy_bg.send_event(UserEvent::ResolveIpc(
-                                                id,
-                                                json!({ "ok": true }),
-                                            ));
-                                            std::thread::sleep(std::time::Duration::from_millis(250));
-                                            std::process::exit(0);
-                                        }
-                                        Ok(s) => {
-                                            let _ = proxy_bg.send_event(UserEvent::ResolveIpc(
-                                                id,
-                                                json!({ "ok": false, "error": format!("curl exit {:?}", s.code()) }),
-                                            ));
-                                        }
-                                        Err(e) => {
-                                            let _ = proxy_bg.send_event(UserEvent::ResolveIpc(
-                                                id,
-                                                json!({ "ok": false, "error": e.to_string() }),
-                                            ));
-                                        }
+                                    let result = update::run(APP_VERSION, |message| {
+                                        let _ = events.send_event(UserEvent::DispatchJs(
+                                            "desktop:update:progress".into(), json!(message),
+                                        ));
+                                    });
+                                    if matches!(result, Ok(true)) {
+                                        let _ = events.send_event(UserEvent::MenuAction("quit".into()));
+                                    } else {
+                                        busy.store(false, Ordering::Release);
+                                        let _ = events.send_event(UserEvent::ResolveIpc(
+                                            id, json!({"error": result.err()}),
+                                        ));
                                     }
                                 });
                             }

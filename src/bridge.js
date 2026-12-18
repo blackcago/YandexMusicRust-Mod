@@ -244,7 +244,6 @@
 
   // --- Mods Config ---
   const MODS_STORAGE_KEY = 'ym_rust_mods_v2';
-  const UPDATE_REPO = 'blackcago/YandexMusicRust-Mod';
   const BANNER_API = 'http://localhost:3456';
 
   function loadModsConfig() {
@@ -1633,95 +1632,66 @@
     document.getElementById('ym-custom-css').value = cfg.customCss || '';
 
     updateDiscordStatusUi();
-    checkAppUpdate(false);
+    renderUpdateButton();
     requestAnimationFrame(() => {
       backdrop.classList.add('open');
       drawer.classList.add('open');
     });
   }
 
-  // --- OTA Updates via GitHub Releases API ---
-  let pendingUpdateInfo = null;
+  // Only Rust selects the release and verifies the installer.
+  let updateBusy = false;
+  let updateLabel = 'Обновить';
+  let statusTimer;
 
-  function isNewerVersion(remoteVer, localVer) {
-    const a = String(remoteVer || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-    const b = String(localVer || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-    const len = Math.max(a.length, b.length);
-    for (let i = 0; i < len; i++) {
-      const va = a[i] || 0;
-      const vb = b[i] || 0;
-      if (va > vb) return true;
-      if (va < vb) return false;
-    }
-    return false;
+  function renderUpdateButton() {
+    const button = document.getElementById('ym-head-upd-btn');
+    if (!button) return;
+    button.textContent = updateLabel;
+    button.disabled = updateBusy;
   }
 
-  function renderUpdateButtonState(label, hasUpdate) {
-    const btn = document.getElementById('ym-head-upd-btn');
-    if (!btn) return;
-    btn.textContent = label;
-    btn.classList.toggle('has-update', !!hasUpdate);
+  function updateNotice(text, temporary = false) {
+    clearTimeout(statusTimer);
+    let box = document.getElementById('ym-update-notice');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'ym-update-notice';
+      box.setAttribute('role', 'status');
+      box.style.cssText = 'position:fixed;bottom:100px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:80vw;padding:14px 20px;border-radius:16px;background:#212125;color:#ffdc63;font:600 15px/1.5 "Segoe UI",sans-serif;box-shadow:0 6px 32px #0008;pointer-events:none';
+      document.body.appendChild(box);
+    }
+    box.textContent = text;
+    if (temporary) statusTimer = setTimeout(() => box.remove(), 5000);
   }
 
-  async function checkAppUpdate(showNoUpdateText) {
-    if (showNoUpdateText) {
-      renderUpdateButtonState('Поиск...', false);
-    }
-    try {
-      const resp = await (origFetch || fetch)(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
-        cache: 'no-store',
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (!resp.ok) throw new Error('GitHub HTTP ' + resp.status);
-      const release = await resp.json();
-      const tag = String(release.tag_name || '').replace(/^v/i, '');
-      const assets = Array.isArray(release.assets) ? release.assets : [];
-      const exeAsset =
-        assets.find((a) => /setup.*\.exe$/i.test(a.name)) ||
-        assets.find((a) => /\.exe$/i.test(a.name));
+  subscribe('desktop:update:progress', text => {
+    updateLabel = 'Обновление…';
+    renderUpdateButton();
+    updateNotice(text);
+  });
 
-      if (tag && exeAsset && exeAsset.browser_download_url && isNewerVersion(tag, runtime.version)) {
-        pendingUpdateInfo = {
-          version: tag,
-          fileName: exeAsset.name,
-          fullUrl: exeAsset.browser_download_url,
-        };
-        renderUpdateButtonState(`Обновить v${tag}`, true);
-      } else {
-        pendingUpdateInfo = null;
-        renderUpdateButtonState(showNoUpdateText ? 'Нет обновлений' : 'Актуально', false);
-        if (showNoUpdateText) {
-          setTimeout(() => renderUpdateButtonState('Обновить', false), 2500);
-        }
-      }
-    } catch (err) {
-      pendingUpdateInfo = null;
-      if (showNoUpdateText) {
-        renderUpdateButtonState('Не найдено', false);
-        setTimeout(() => renderUpdateButtonState('Обновить', false), 2500);
-      } else {
-        renderUpdateButtonState('Обновить', false);
-      }
+  async function checkAppUpdate(startup) {
+    if (updateBusy) return;
+    updateBusy = true;
+    updateLabel = 'Проверка…';
+    renderUpdateButton();
+    const result = await invoke('desktop:app:update', { startup });
+    updateBusy = false;
+    const error = result ? result.error : 'Проверка недоступна';
+    updateLabel = error || result?.skipped ? 'Обновить' : 'Актуально';
+    renderUpdateButton();
+    if (result?.skipped) {
+      if (!startup) updateNotice('Обновление доступно в установленном приложении', true);
+    } else if (error) {
+      if (!startup || document.getElementById('ym-update-notice')) updateNotice(error, true);
+    } else if (!startup) {
+      updateNotice('Установлена последняя версия', true);
     }
   }
 
-  async function handleHeaderUpdateClick() {
-    if (pendingUpdateInfo && pendingUpdateInfo.fullUrl) {
-      const btn = document.getElementById('ym-head-upd-btn');
-      if (btn) btn.disabled = true;
-      renderUpdateButtonState('Загрузка...', true);
-      const res = await invoke('desktop:app:apply-update', {
-        url: pendingUpdateInfo.fullUrl,
-        fileName: pendingUpdateInfo.fileName || 'yandex-music-update.exe',
-      });
-      if (!res || !res.ok) {
-        if (btn) btn.disabled = false;
-        renderUpdateButtonState('Ошибка', false);
-        setTimeout(() => checkAppUpdate(false), 2500);
-      }
-    } else {
-      await checkAppUpdate(true);
-    }
+  function handleHeaderUpdateClick() {
+    checkAppUpdate(false);
   }
 
   function injectModPanelButton() {
@@ -1882,6 +1852,7 @@
     document.documentElement.style.backgroundColor = theme === 'light' ? '#FFFFFF' : '#000000';
 
     if (window.location.hostname === 'music-application.localhost') {
+      checkAppUpdate(true);
       applyMods(loadModsConfig());
       initFonts();
       injectModPanelButton();
