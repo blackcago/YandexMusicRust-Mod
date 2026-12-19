@@ -1,0 +1,55 @@
+name: Windows setup and release 5.137.0
+on:
+  push:
+    branches: [publish-5.137.0]
+permissions: {}
+env:
+  URL: https://raw.githubusercontent.com/blackcago/YandexMusicRust-Mod/bd843db65e38888f6dc19ed44165604e641d035c/YandexMusic-Setup.exe
+  SHA: 5cfd2cf6884048a7d1dc85d2228e20c440bc38b38e24e927c4086e84cbae5345
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify unattended upgrade and restart
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'YandexMusic-Setup.exe'
+          Invoke-WebRequest $env:URL -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne $env:SHA) { throw 'Checksum mismatch' }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\YandexMusicRust'
+          New-Item -ItemType Directory -Path "$dir\assets" -Force | Out-Null
+          Set-Content "$dir\assets\user.txt" 'preserve'
+          Set-Content "$dir\yandex-music.exe" 'previous'
+          $parent = Start-Process powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep 3' -PassThru
+          $proc = Start-Process $setup -ArgumentList "--update $($parent.Id)" -PassThru
+          if (!$proc.WaitForExit(60000)) { throw 'Setup timeout' }
+          if ($proc.ExitCode -ne 0) { throw 'Setup failed' }
+          if ((Get-Content "$dir\assets\user.txt") -ne 'preserve') { throw 'File lost' }
+          if ((Get-Item "$dir\yandex-music.exe").VersionInfo.ProductVersion -notlike '5.137.0*') { throw 'Version mismatch' }
+          Start-Sleep 5
+          $client = Get-Process -Name yandex-music -ErrorAction Stop
+          if ($client.Path -ne "$dir\yandex-music.exe") { throw 'Client path mismatch' }
+          $client | Select-Object Name,Id,Path
+          $second = Start-Process "$dir\yandex-music.exe" -PassThru
+          $third = Start-Process "$dir\yandex-music.exe" -PassThru
+          foreach ($copy in @($second,$third)) {
+            if (!$copy.WaitForExit(10000) -or $copy.ExitCode -ne 0) { throw 'Duplicate failed to exit' }
+          }
+          $active = @(Get-Process -Name yandex-music -ErrorAction Stop)
+          if ($active.Count -ne 1 -or $active[0].Id -ne $client.Id) { throw 'Single instance failed' }
+  publish:
+    needs: smoke
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify installer
+        run: |
+          curl -fsSL "$URL" -o YandexMusic-Setup.exe
+          echo "$SHA  YandexMusic-Setup.exe" | sha256sum -c -
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v5.137.0 YandexMusic-Setup.exe --verify-tag -R blackcago/YandexMusicRust-Mod --title 'Yandex Music Mod 5.137.0' --notes 'Повторный запуск возвращает открытое окно. Кнопки окна видны на любом фоне. Добавлены ListenBrainz, диагностика Ynison Remote и экспериментальный режим плеера. Last.fm сохранён. Перед ручной установкой закройте все старые копии через трей.'
