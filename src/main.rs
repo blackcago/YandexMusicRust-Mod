@@ -5,6 +5,7 @@ mod discord_rpc;
 mod update;
 mod preferences;
 mod lastfm;
+mod listenbrainz;
 
 use app_bundle::AppBundle;
 use discord_rpc::DiscordRpc;
@@ -75,6 +76,7 @@ struct IpcMessage {
 enum UserEvent {
     Ipc(String),
     TrayClick,
+    ShowWindow,
     MenuAction(String),
     Navigate(String),
     ResolveIpc(u64, Value),
@@ -399,6 +401,26 @@ fn open_external(url: &str) {
 }
 
 fn main() -> wry::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0},
+        System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE},
+    };
+    // A session-local auto-reset event doubles as an atomic instance guard.
+    // A launch during startup stays signalled until the UI listener is ready.
+    let name: Vec<u16> = r"Local\Blackcago.YandexMusicRust.ShowWindow"
+        .encode_utf16().chain(Some(0)).collect();
+    let activation = unsafe {
+        let handle = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+        let error = GetLastError();
+        assert!(!handle.is_null(), "CreateEventW failed: {error}");
+        if error == ERROR_ALREADY_EXISTS {
+            SetEvent(handle);
+            CloseHandle(handle);
+            return Ok(());
+        }
+        handle as usize
+    };
+
     let bundle = Arc::new(AppBundle::load(
         find_resource_file("app.dat"),
         find_resource_dir("app"),
@@ -440,6 +462,16 @@ fn main() -> wry::Result<()> {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
+    let show_proxy = proxy.clone();
+    std::thread::spawn(move || unsafe {
+        let handle = activation as windows_sys::Win32::Foundation::HANDLE;
+        while WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0 {
+            if show_proxy.send_event(UserEvent::ShowWindow).is_err() {
+                break;
+            }
+        }
+        CloseHandle(handle);
+    });
 
     let (win_icon, tray_icon_img) = load_icons(&assets_dir);
 
@@ -578,6 +610,11 @@ fn main() -> wry::Result<()> {
                     json_str
                 ));
             }
+            Event::UserEvent(UserEvent::ShowWindow) => {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+            }
             Event::UserEvent(UserEvent::TrayClick) => {
                 if window.is_visible() && !window.is_minimized() {
                     window.set_visible(false);
@@ -660,13 +697,14 @@ fn main() -> wry::Result<()> {
                         "desktop:config:open" => {
                             let _ = Command::new("notepad.exe").arg(data_dir().join("config.json")).spawn();
                         }
-                        "desktop:lastfm" => {
+                        "desktop:lastfm" | "desktop:listenbrainz" => {
+                            let brainz = msg.channel == "desktop:listenbrainz";
                             if let (Some(id), Some(payload)) = (msg.id, msg.payload) {
                                 let events = proxy.clone();
                                 let lock = lastfm_lock.clone();
                                 std::thread::spawn(move || {
                                     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                                    let result = lastfm::handle(payload).unwrap_or_else(|e| json!({"error":e}));
+                                    let result = if brainz { listenbrainz::handle(payload) } else { lastfm::handle(payload) }.unwrap_or_else(|e| json!({"error":e}));
                                     let _ = events.send_event(UserEvent::ResolveIpc(id, result));
                                 });
                             }

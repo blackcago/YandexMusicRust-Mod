@@ -270,16 +270,79 @@
     return defaults;
   }
 
-  // Only opt out of the built-in Ynison connection. The service controls eligibility.
-  if (location.hostname === 'music-application.localhost' && !loadModsConfig().ynison) {
+  // Track only the native Ynison connection, never its credentials or queue.
+  const ynisonConfig = loadModsConfig();
+  let ynisonStatus = 'Клиент ещё не подключался к Ynison';
+  let ynisonHub;
+  function showYnison(message = ynisonStatus) {
+    ynisonStatus = message;
+    const label = document.getElementById('ym-ynison-status');
+    if (!label) return;
+    const cfg = loadModsConfig();
+    const changed = cfg.ynison !== ynisonConfig.ynison ||
+      !!cfg.ynisonPlayer !== !!ynisonConfig.ynisonPlayer;
+    label.textContent = changed ? 'Переподключитесь для применения настроек' :
+      !cfg.ynison ? 'Синхронизация выключена' : message;
+    document.getElementById('ym-pref-ynisonPlayer').disabled = !cfg.ynison;
+  }
+
+  function playerHandshake(data) {
+    if (typeof data !== 'string' || !/update_full_state|connect_command/.test(data)) return data;
+    let message;
+    try { message = JSON.parse(data); } catch { return data; }
+    const device = message?.update_full_state?.device || message?.connect_command?.device_snapshot;
+    if (device?.capabilities?.can_be_player !== true) return data;
+    const spectator = device.connection_type === 'SPECTATOR' || device.is_shadow === true;
+    if (spectator && ynisonConfig.ynisonPlayer) {
+      // Request the normal player role only for our own outgoing registration.
+      if (device.connection_type === 'SPECTATOR') device.connection_type = 'STANDARD';
+      if (device.is_shadow === true) device.is_shadow = false;
+      showYnison('Запрошен режим плеера');
+      return JSON.stringify(message);
+    }
+    if (spectator) showYnison('Режим наблюдателя. Попробуйте режим плеера.');
+    return data;
+  }
+
+  if (location.hostname === 'music-application.localhost') {
     const NativeSocket = window.WebSocket;
     window.WebSocket = class extends NativeSocket {
       constructor(url, ...args) {
-        const host = new URL(url, location.href).hostname;
-        if (/(^|\.)ynison\.music\.yandex\.(ru|com|kz|by)$/.test(host)) {
+        const {hostname, pathname} = new URL(url, location.href);
+        const ynison = /(^|\.)ynison\.music\.yandex\.(ru|com|kz|by)$/.test(hostname);
+        if (ynison && !ynisonConfig.ynison) {
           throw new DOMException('Ynison отключён в мод-панели', 'SecurityError');
         }
         super(url, ...args);
+        if (!ynison) return;
+        const redirect = pathname.includes('GetRedirectToYnison');
+        if (!redirect) ynisonHub = this;
+        showYnison('Подключение к Ynison…');
+        this.addEventListener('error', () => {
+          if (!ynisonHub || this === ynisonHub) showYnison('Ошибка подключения к Ynison');
+        });
+        if (redirect) return;
+        this.addEventListener('open', () => {
+          if (this === ynisonHub) showYnison('Соединение с сервером открыто');
+        });
+        this.addEventListener('message', event => {
+          if (this !== ynisonHub || typeof event.data !== 'string') return;
+          let packet;
+          try { packet = JSON.parse(event.data); } catch { return; }
+          const devices = packet?.devices || packet?.full_state?.devices;
+          if (!Array.isArray(devices)) return;
+          const mobile = devices.some(d => /^(ANDROID|IOS|IPHONE|IPAD)$/.test(d?.info?.type));
+          showYnison(mobile ? 'Мобильное устройство в списке Ynison' :
+            'Устройств в списке Ynison — ' + devices.length + '. Телефон не обнаружен.');
+        });
+        this.addEventListener('close', event => {
+          if (this !== ynisonHub) return;
+          ynisonHub = null;
+          showYnison('Соединение закрыто · код ' + event.code);
+        });
+      }
+      send(data) {
+        return super.send(this === ynisonHub ? playerHandshake(data) : data);
       }
     };
   }
@@ -836,11 +899,15 @@
     lastfm: ['Скробблинг · Last.fm','M2 12h4l3-7 5 14 3-7h5', [
       ['scrobble','Отправлять прослушивания'],
     ]],
+    listenbrainz: ['Скробблинг · ListenBrainz','M3 9v6m4-10v14m5-16v18m5-14v10m4-8v6', [
+      ['listenBrainz','Отправлять в ListenBrainz'],
+    ]],
     system: ['Системные настройки','M3 4h18v12H3zM12 16v4m-5 0h10', [
       ['autostart','Запускать при входе в Windows','native'],['disableGpu','Отключить аппаратное ускорение','native'],
     ]],
     ynison: ['Ynison Remote','M3 4h12v13H3zM18 8h4v13h-4zM6 20h6', [
       ['ynison','Разрешить синхронизацию устройств'],
+      ['ynisonPlayer','Режим плеера · экспериментальный'],
     ]],
     developer: ['Режим разработчика','M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18', [
       ['developer','Разрешить DevTools','native'],
@@ -858,7 +925,18 @@
       shortcuts: 'Alt + M — мод-панель<br>Alt + пробел — пауза / продолжить<br>Alt + ← / → — предыдущий / следующий трек',
       wave: 'Автозапуск сработает, если при открытии есть кнопка волны и музыка ещё не играет.',
       system: 'Настройка ускорения вступит в силу после полного выхода и запуска приложения.',
-      ynison: 'Для управления с другого устройства войдите в тот же аккаунт Яндекса. Доступность зависит от подписки и поддержки сервиса. Изменение вступит в силу после перезапуска.',
+      ynison: `<div id="ym-ynison-status" role="status"></div>
+        Войдите в один аккаунт на ПК и телефоне. Запустите трек на ПК и откройте список устройств в плеере телефона.
+        Если ПК не виден, включите режим плеера и переподключитесь. Это перезагрузит приложение и прервёт музыку.
+        ${button('ynison-reconnect','Переподключиться')}`,
+      listenbrainz: `<div id="ym-lb-status" role="status"></div>
+        Бесплатная история прослушиваний и статистика. История публичная. Передаются исполнитель, трек и время начала.
+        <div id="ym-lb-fields">
+          ${button('lb-site','Получить токен ListenBrainz')}
+          <input class="ym-input" id="ym-lb-token" type="password" placeholder="User token" autocomplete="off">
+          ${button('lb-connect','Подключить')}
+        </div>
+        ${button('lb-disconnect','Отключить и удалить токен')}`,
       developer: 'После изменения перезапустите приложение через трей.' +
         (runtime.preferences?.developer ? button('open-devtools','Открыть DevTools') : ''),
       updates: `Установлена версия ${runtime.version}` + button('check-now','Проверить и установить'),
@@ -867,6 +945,7 @@
       other: 'В config.json находятся идентификаторы клиента. Не публикуйте его содержимое.' +
         button('config','Открыть config.json'),
       lastfm: `<div id="ym-fm-status" role="status"></div>
+        История прослушиваний, рекомендации и топ исполнителей.
         <div id="ym-fm-fields">
           Зарегистрируйте своё приложение на Last.fm и введите его ключи.
           ${button('fm-site','Получить ключи Last.fm')}
@@ -901,6 +980,8 @@
         input.onchange = async () => {
           if (!native) {
             saveModsConfig({...loadModsConfig(), [key]:input.checked});
+            if (key === 'ynison' || key === 'ynisonPlayer') showYnison();
+            if (key === 'listenBrainz') brainzSession = null;
             if (key === 'scrobble') scrobbleSession = null;
             return;
           }
@@ -917,6 +998,19 @@
         };
       }
     }
+    showYnison();
+    get('ynison-reconnect').onclick = () => location.reload();
+    get('lb-site').onclick = () => send('desktop:open-external','https://listenbrainz.org/settings/');
+    get('lb-connect').onclick = async () => {
+      const token = get('lb-token').value;
+      get('lb-token').value = '';
+      get('lb-connect').disabled = true;
+      renderBrainz('Проверяем токен…');
+      await listenBrainz({action:'connect',token});
+      get('lb-connect').disabled = false;
+    };
+    get('lb-disconnect').onclick = () => listenBrainz({action:'disconnect'});
+    renderBrainz();
     get('check-now').onclick = handleHeaderUpdateClick;
     get('config').onclick = () => send('desktop:config:open');
     get('project').onclick = () => send('desktop:open-external','https://github.com/blackcago/YandexMusicRust-Mod');
@@ -963,8 +1057,36 @@
     renderLastfm(payload.action === 'scrobble' ? 'Отправлено в Last.fm' : '');
   }
 
+  let lbName = '';
+  function renderBrainz(message) {
+    const el = id => document.getElementById('ym-'+id);
+    if (!el('lb-status')) return;
+    el('lb-status').textContent = message || (lbName ? 'Подключён профиль ' + lbName : 'Нет подключения');
+    el('lb-fields').hidden = !!lbName;
+    el('lb-disconnect').hidden = !lbName;
+    el('pref-listenBrainz').disabled = !lbName;
+  }
+
+  async function listenBrainz(payload) {
+    const result = await invoke('desktop:listenbrainz',payload);
+    if (!result || result.error) return renderBrainz(result?.error || 'Нет ответа');
+    lbName = result.name || '';
+    if (payload.action === 'disconnect') {
+      brainzSession = null;
+      saveModsConfig({...loadModsConfig(),listenBrainz:false});
+      document.getElementById('ym-pref-listenBrainz').checked = false;
+    }
+    renderBrainz(payload.action === 'scrobble' ? 'Отправлено в ListenBrainz' : '');
+  }
+
+  let brainzSession = null;
   function countListening() {
-    if (!lastfmName || !loadModsConfig().scrobble) return;
+    const cfg = loadModsConfig();
+    scrobbleSession = lastfmName && cfg.scrobble ? countForService(scrobbleSession,lastfm) : null;
+    brainzSession = lbName && cfg.listenBrainz ? countForService(brainzSession,listenBrainz) : null;
+  }
+
+  function countForService(scrobbleSession, submit) {
     const {artist,title,duration,isPlaying,position} = trackState;
     const now = Date.now();
     const key = JSON.stringify([artist,title]);
@@ -978,13 +1100,15 @@
     Object.assign(session,{last:now,playing:isPlaying,position});
     if (!session.sent && session.seconds >= Math.min(240,duration/2)) {
       session.sent = true;
-      lastfm({action:'scrobble',artist,track:title,timestamp:session.started});
+      submit({action:'scrobble',artist,track:title,timestamp:session.started});
     }
+    return session;
   }
 
   function initPreferences() {
     refreshPreferences();
     lastfm({action:'status'});
+    listenBrainz({action:'status'});
     setInterval(countListening,1000);
     window.addEventListener('keydown', e => {
       if (!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || e.repeat ||
@@ -1067,6 +1191,18 @@
     const style = document.createElement('style');
     style.id = 'ym-mod-panel-base-css';
     style.textContent = `
+      [class*="TitleBar_root__"] [class*="TitleBar_button__"] {
+        background: rgba(23,23,30,.88) !important;
+        color: white !important;
+      }
+      [class*="TitleBar_button__"] [class*="TitleBar_icon"] { color: white !important; }
+      [class*="TitleBar_root__"] [class*="TitleBar_button__"]:first-of-type { border-bottom-left-radius: 9px; }
+      [class*="TitleBar_root__"] [class*="TitleBar_button__"]:is(:hover,:focus-visible) {
+        background: #50505e !important;
+      }
+      [class*="TitleBar_root__"] [class*="TitleBar_closeButton__"]:is(:hover,:focus-visible) {
+        background: #be1637 !important;
+      }
       #ym-mod-panel-wrap {
         padding: 4px 12px 6px 12px;
         width: 100%;
@@ -1548,7 +1684,7 @@
       #ym-mod-drawer .ym-pref-details {font-size:13px; color:#c0c0c7; line-height:1.55; overflow-wrap:anywhere}
       #ym-mod-drawer .ym-pref-details :is(input,button) {margin:6px 0; width:100%; display:block; box-sizing:border-box}
       #ym-mod-drawer .ym-toggle-row {gap:12px}
-      #ym-fm-status {color:#ffdc63; margin-bottom:8px}
+      #ym-fm-status, #ym-lb-status, #ym-ynison-status {color:#ffdc63; margin-bottom:8px}
       #ym-bg-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
       #ym-bg-grid button {padding:6px 6px 9px; border-radius:14px; color:#f6f6f6; background:#26262c;
         border:1px solid transparent; font:600 13px/18px "Segoe UI",sans-serif}

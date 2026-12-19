@@ -18,7 +18,7 @@ struct Account {
 }
 
 // DPAPI binds the session and API secret to this Windows account.
-fn protect(mut bytes: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(mut bytes: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len() as u32,

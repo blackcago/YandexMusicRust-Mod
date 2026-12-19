@@ -29,6 +29,12 @@ Rust handles the window, system tray, and Discord integration. The interface run
 | Updates and developer mode | Switch to manual updates or enable DevTools |
 | About and other settings | View the version, visit GitHub or open config.json |
 
+Launching the EXE again restores the existing window, including from the tray. Window controls have a contrasting background.
+
+**ListenBrainz** is a free alternative to Last.fm for listening history and statistics. Paste your [user token](https://listenbrainz.org/settings/) into the ListenBrainz section and enable submissions. Listening history is public. Both services work independently.
+
+If your phone cannot see the PC, check Ynison Remote status, enable experimental player mode and reconnect. This interrupts playback. Start a track on the PC and select it on the phone. The service decides whether to grant the requested player role.
+
 **Ynison Remote** allows native Yandex device sync when available for your account and subscription. Restart the client from the tray after changing Ynison, developer mode or hardware acceleration.
 
 **Last.fm** is opt-in. Create a [Last.fm API account](https://www.last.fm/api/account/create), enter your API key and shared secret in the scrobbling panel, authorize in your browser and confirm in the panel. Enable scrobbling to send the artist, track and start time after half the track or four minutes, whichever comes first. Tracks of 30 seconds or less are skipped. Windows DPAPI protects saved credentials. Disconnect to delete local keys.
