@@ -14,7 +14,7 @@ const html = fs.readFileSync(path.join(__dirname,template),'utf8')
   .replace('days[-1]', 'days[29]')
 const view = new nunjucks.Environment(null,{autoescape:true})
 
-function create({dir, enabled=false, tls, proxy=false, clock=()=>Math.floor(Date.now()/1000)}) {
+function create({dir, enabled=false, tls, proxy=false, tunnel=false, clock=()=>Math.floor(Date.now()/1000)}) {
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
   const file = path.join(dir,'owner')
   if (!fs.existsSync(file)) {
@@ -95,7 +95,9 @@ function create({dir, enabled=false, tls, proxy=false, clock=()=>Math.floor(Date
     res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
     try {
       if (req.url==='/health') return finish(204)
-      if (!tls && (!proxy || req.headers['x-forwarded-proto']!=='https')) return finish(403)
+      if (tunnel && (req.socket.remoteAddress!=='127.0.0.1' ||
+          (req.headers['x-forwarded-proto'] && req.headers['x-forwarded-proto']!=='https'))) return finish(403)
+      if (!tunnel && !tls && (!proxy || req.headers['x-forwarded-proto']!=='https')) return finish(403)
       if (req.method==='POST' && req.url==='/v1/activity') return finish(await record(req))
       const [route,query]=req.url.split('?')
       if (req.method!=='GET'||!['/','/api/stats'].includes(route)) return finish(404)
@@ -125,6 +127,18 @@ if (require.main===module) {
   const config=fs.existsSync('config.json')?JSON.parse(fs.readFileSync('config.json','utf8')):{}
   const port=Number(process.env.SERVER_PORT||process.env.PORT||config.port)
   if (!Number.isInteger(port)||port<1||port>65535) throw Error('Set SERVER_PORT or config.json port')
+  const cloudpub=require('./cloudpub')
+  const token=cloudpub.readToken('data')
+  if (token) {
+    const server=create({dir:'data',tunnel:true,enabled:false})
+    server.maxConnections=80
+    server.listen(port,'127.0.0.1',()=>{
+      console.log('Listening on port',port,'CloudPub local only. Collection disabled.')
+      cloudpub.start(server,port,token)
+    })
+    return
+  }
+  console.log('CloudPub inactive. Set CLOUDPUB_TOKEN or data/cloudpub.token')
   const tls=fs.existsSync('data/key.pem')?{key:fs.readFileSync('data/key.pem'),cert:fs.readFileSync('data/fullchain.pem')}:null
   const proxy=config.trustedHttpsProxy===true
   const server=create({dir:'data',tls,proxy,enabled:process.env.ACCEPT_ACTIVITY==='1'})

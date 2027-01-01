@@ -47,3 +47,26 @@ test('private dashboard, opt-in, validation, persistent counts and version chang
   now+=30*86400
   assert.equal((await get()).active['30d'],0)
 })
+
+test('CloudPub loopback, owner authentication and disabled collection',async t=>{
+  const cp=require('./cloudpub')
+  assert.equal(cp.published('Service published: http://127.0.0.1:4000 -> https://demo.cloudpub.online:443/'),'https://demo.cloudpub.online')
+  assert.equal(cp.published('error: https://cloudpub.ru'),null)
+  const dir=fs.mkdtempSync(os.tmpdir()+'/ym-')
+  const server=create({dir,tunnel:true})
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close(()=>fs.rmSync(dir,{recursive:true})))
+  const base='http://127.0.0.1:'+server.address().port
+  const headers={authorization:'Basic '+Buffer.from('owner:'+fs.readFileSync(dir+'/owner','utf8')).toString('base64')}
+  assert.equal((await fetch(base)).status,401)
+  assert.equal((await fetch(base,{headers})).status,200)
+  assert.equal((await fetch(base,{headers:{...headers,'x-forwarded-proto':'http'}})).status,403)
+  assert.equal((await fetch(base+'/v1/activity',{method:'POST'})).status,503)
+  assert.equal((await fetch(base+'/data/owner',{headers})).status,404)
+  if (fs.existsSync(__dirname+'/bin/clo-'+process.arch)) {
+    const child=cp.launch(dir,'synthetic_token_only',['options'])
+    child.stdout.resume()
+    child.stderr.resume()
+    assert.equal(await new Promise(resolve=>child.once('close',resolve)),0)
+  }
+})
