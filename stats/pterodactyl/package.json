@@ -1,0 +1,1 @@
+{"name":"ym-private-stats","private":true,"engines":{"node":">=22.13"},"scripts":{"start":"node index.js","test":"node --test"},"dependencies":{"nunjucks":"3.2.5"}}

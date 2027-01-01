@@ -1,0 +1,49 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const fs=require('node:fs')
+const os=require('node:os')
+const create=require('./index')
+test('private dashboard, opt-in, validation, persistent counts and version changes',async t=>{
+  const dir=fs.mkdtempSync(os.tmpdir()+'/ym-')
+  let now=1750000000,server,base
+  async function start(opts) {
+    if(server) await new Promise(resolve=>server.close(resolve))
+    server=create({dir,clock:()=>now,...opts})
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+    base='http://127.0.0.1:'+server.address().port
+  }
+  await start({})
+  t.after(()=>server.close(()=>fs.rmSync(dir,{recursive:true})))
+  const proxy={'x-forwarded-proto':'https'}
+  const headers={...proxy,authorization:'Basic '+Buffer.from('owner:'+fs.readFileSync(dir+'/owner','utf8')).toString('base64')}
+  const get=async()=> (await fetch(base+'/api/stats',{headers})).json()
+  const event={id:crypto.randomUUID(),version:'5.137.0'}
+  const post=async data=>(await fetch(base+'/v1/activity',{method:'POST',headers:{...proxy,'content-type':'application/json'},body:JSON.stringify({...event,...data})})).status
+  assert.equal((await fetch(base,{headers})).status,403)
+  await start({proxy:true})
+  assert.equal(await post(),503)
+  for(const route of ['/','/api/stats']) {
+    assert.equal((await fetch(base+route,{headers:proxy})).status,401)
+    assert.equal((await fetch(base+route,{headers:{...proxy,authorization:'Basic bad'}})).status,401)
+  }
+  await start({proxy:true,enabled:true})
+  for(const bad of [{version:'1.x'},{id:'invalid'},{track:'x'}]) assert.equal(await post(bad),400)
+  assert.equal(await post(),204)
+  assert.equal(await post(),429)
+  now+=300
+  assert.equal(await post({version:'5.138.0'}),204)
+  assert.equal(await post({id:crypto.randomUUID()}),204)
+  await start({proxy:true})
+  const data=await get()
+  assert.deepEqual(data.versions,[['5.137.0',1],['5.138.0',1]])
+  assert.equal(data.days.at(-1)[1],2)
+  assert.deepEqual(data.active,{'15m':2,'24h':2,'30d':2})
+  const html=await (await fetch(base,{headers})).text()
+  for (const value of [event.id,'Сегодня · 2','50%','5.138.0','height:90%']) assert.ok(html.includes(value),value)
+  now+=901
+  assert.equal((await get()).active['15m'],0)
+  now+=86400
+  assert.equal((await get()).active['24h'],0)
+  now+=30*86400
+  assert.equal((await get()).active['30d'],0)
+})
