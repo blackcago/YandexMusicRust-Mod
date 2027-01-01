@@ -6,6 +6,7 @@ mod update;
 mod preferences;
 mod lastfm;
 mod listenbrainz;
+mod activity;
 
 use app_bundle::AppBundle;
 use discord_rpc::DiscordRpc;
@@ -427,6 +428,7 @@ fn main() -> wry::Result<()> {
     ));
     let assets_dir = find_resource_dir("assets");
     let app_data = data_dir();
+    let activity = activity::Activity::start();
     let cfg = load_or_create_config(&app_data);
     let discord = Arc::new(Mutex::new(DiscordRpc::new()));
 
@@ -491,6 +493,7 @@ fn main() -> wry::Result<()> {
     let item_play = MenuItem::with_id("play_pause", "Играть / Пауза", true, None);
     let item_prev = MenuItem::with_id("prev", "Предыдущий трек", true, None);
     let item_next = MenuItem::with_id("next", "Следующий трек", true, None);
+    let item_activity = MenuItem::with_id("activity", "Статистика установки…", true, None);
     let item_quit = MenuItem::with_id("quit", "Выход", true, None);
     let _ = tray_menu.append_items(&[
         &item_show,
@@ -499,6 +502,7 @@ fn main() -> wry::Result<()> {
         &item_prev,
         &item_next,
         &PredefinedMenuItem::separator(),
+        &item_activity,
         &item_quit,
     ]);
 
@@ -625,6 +629,7 @@ fn main() -> wry::Result<()> {
                 }
             }
             Event::UserEvent(UserEvent::MenuAction(id)) => match id.as_str() {
+                "activity" => activity.settings(),
                 "show" => {
                     if window.is_visible() && !window.is_minimized() {
                         window.set_visible(false);

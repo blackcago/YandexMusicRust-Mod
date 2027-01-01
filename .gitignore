@@ -7,3 +7,8 @@ app/
 .cargo/config.toml
 setup/.cargo/config.toml
 Cargo.lock
+
+stats/data/
+__pycache__/
+.venv/
+.env

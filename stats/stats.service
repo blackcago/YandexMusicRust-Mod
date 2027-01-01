@@ -1,0 +1,21 @@
+[Unit]
+Description=YandexMusicRust installation statistics
+After=network.target
+
+[Service]
+User=ymstats
+WorkingDirectory=/opt/ymstats
+ExecStart=/opt/ymstats/.venv/bin/python server.py
+StateDirectory=ymstats
+StateDirectoryMode=0700
+Environment=STATS_DIR=/var/lib/ymstats
+Environment=ACCEPT_ACTIVITY=0
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

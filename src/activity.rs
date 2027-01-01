@@ -1,0 +1,151 @@
+// Only the native tray can change consent. No WebView IPC or remote switch.
+use std::{
+    fs,
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::mpsc,
+    time::Duration,
+};
+use uuid::Uuid;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const ENDPOINT: Option<&str> = option_env!("YM_ACTIVITY_URL");
+const OPERATOR: Option<&str> = option_env!("YM_ACTIVITY_OPERATOR");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn config() -> Option<(&'static str, &'static str)> {
+    let endpoint = ENDPOINT?;
+    let operator = OPERATOR?.trim();
+    let url = url::Url::parse(endpoint).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path() == "/v1/activity"
+        && !operator.is_empty())
+    .then_some((endpoint, operator))
+}
+
+fn dialog(text: &str, flags: u32) -> i32 {
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            wide(text).as_ptr(),
+            wide("Статистика установки").as_ptr(),
+            flags | MB_SETFOREGROUND,
+        )
+    }
+}
+
+pub struct Activity(Option<(PathBuf, String, mpsc::Sender<()>)>);
+
+fn read_id(path: &std::path::Path, notice: &str) -> Option<String> {
+    let saved = fs::read_to_string(path).ok()?;
+    let (id, policy) = saved.split_once('\n')?;
+    let uuid = Uuid::parse_str(id).ok()?;
+    (policy == notice && uuid.get_version_num() == 4 && uuid.to_string() == id)
+        .then(|| id.to_owned())
+}
+
+impl Activity {
+    pub fn start() -> Self {
+        let Some((endpoint, operator)) = config() else {
+            return Self(None);
+        };
+        let Some(root) = std::env::var_os("LOCALAPPDATA") else {
+            return Self(None);
+        };
+        let path = PathBuf::from(root)
+            .join("YandexMusicRust")
+            .join("activity.optin");
+        let notice=format!("Для подсчёта активных установок и версий клиент при запуске и каждые 5 минут работы (включая трей) отправляет случайный ID установки и версию. Сервер отмечает время и день, хранит данные до 30 дней и ещё до часа на очистку. IP виден при соединении и не сохраняется в базе. Треки, имена и токены не отправляются.\n\nПолучатель: {operator}\nАдрес: {endpoint}\n\nУчастие добровольное. Отозвать согласие и удалить местный ID можно здесь же через меню в трее.");
+        let (tx, rx) = mpsc::channel();
+        let file = path.clone();
+        let policy = notice.clone();
+        std::thread::spawn(move || loop {
+            if let Some(id) = read_id(&file, &policy) {
+                send(endpoint, &id);
+            }
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                rx.recv_timeout(Duration::from_secs(300))
+            {
+                break;
+            }
+        });
+        Self(Some((path, notice, tx)))
+    }
+
+    pub fn settings(&self) {
+        let Some((path, notice, tx)) = &self.0 else {
+            dialog(
+                "Сбор отключён в этой сборке. Данные не отправляются.",
+                MB_OK,
+            );
+            return;
+        };
+        let enabled = read_id(path, notice).is_some();
+        let question = if enabled {
+            "Отправка включена. Отозвать согласие?"
+        } else {
+            "Разрешить отправку?"
+        };
+        if dialog(&format!("{notice}\n\n{question}"), MB_YESNO | MB_DEFBUTTON2) != IDYES {
+            return;
+        }
+        let result = if enabled {
+            fs::remove_file(path)
+        } else {
+            fs::create_dir_all(path.parent().unwrap())
+                .and_then(|_| fs::write(path, format!("{}\n{notice}", Uuid::new_v4())))
+        };
+        if result.is_err() {
+            dialog("Не удалось сохранить изменение.", MB_ICONERROR);
+        } else {
+            let _ = tx.send(());
+        }
+    }
+}
+
+fn send(endpoint: &str, id: &str) {
+    use std::io::Write;
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return;
+    };
+    let Ok(mut child) = Command::new(PathBuf::from(root).join("System32/curl.exe"))
+        .creation_flags(0x08000000)
+        .args([
+            "-q",
+            "--silent",
+            "--proto",
+            "=https",
+            "--max-time",
+            "8",
+            "--connect-timeout",
+            "3",
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            "@-",
+            "--url",
+            endpoint,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(
+            serde_json::json!({"id":id,"version":VERSION})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+    let _ = child.wait();
+}

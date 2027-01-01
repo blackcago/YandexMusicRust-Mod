@@ -1,0 +1,37 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Активные установки · YandexMusicRust</title>
+<style>
+    :root{color-scheme:dark;--bg:#141318;--card:#201e26;--ink:#f7f5fa;--muted:#c7c0d0;--accent:#ffdd5e;--line:#45404f;font:100%/1.6 system-ui,sans-serif}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% 0%,#35304a 0%,var(--bg) 42%);color:var(--ink)}main,footer{max-width:60rem;margin:auto;padding:2rem clamp(1.25rem,5vw,3rem)}
+    h1{font-size:clamp(2.4rem,7vw,4.2rem);line-height:1.04;margin:.5rem 0 1.2rem;max-width:17ch}h2{line-height:1.2;margin:0 0 .65rem}p,li{max-width:65ch}p{margin:.5rem 0 1rem}.eyebrow{color:var(--accent);font-weight:750}.lead{font-size:1.15rem;color:var(--muted)}
+    nav{display:flex;flex-wrap:wrap;gap:.55rem;margin:1.4rem 0}a{color:var(--accent)}a:focus-visible{outline:2px solid white;outline-offset:3px}.button{display:inline-block;padding:.65rem .95rem;border:1px solid var(--line);border-radius:.6rem;font-weight:650} .primary{color:#241b00;background:var(--accent);border-color:var(--accent);text-decoration:none}
+    section{margin-top:2rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.75rem;margin:.9rem 0 1.5rem}.card{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1rem}.card p{margin:0;color:var(--muted)}h3{margin:0 0 .25rem;font-size:1rem}footer{padding-top:.75rem;color:var(--muted);font-size:.92rem}code{overflow-wrap:anywhere}
+main{max-width:74rem}header,.line{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+small,th{color:var(--muted)}b{display:block;font-size:2rem}h1{font-size:clamp(2rem,4vw,3rem)}
+.card{padding:1.35rem;min-width:0}.plot{display:flex;gap:1%;height:13rem;align-items:end;margin:1.5rem 0 .6rem;border-bottom:1px solid var(--line);background:repeating-linear-gradient(to top,transparent 0 calc(25% - 1px),#ffffff0d calc(25% - 1px) 25%)}
+.bar{flex:1;background:var(--accent);border-radius:5px 5px 0 0;min-height:3px;position:relative}
+.bar:focus,.bar:hover{background:#baa3ff}.bar:is(:focus,:hover):after{content:attr(aria-label);position:absolute;bottom:100%;right:0;background:#111;padding:6px;white-space:nowrap;z-index:2}
+.bar:nth-child(-n+15):after{left:0;right:auto}
+progress{accent-color:#b99aff;width:100%;height:.65rem;margin-bottom:.6rem}
+.split{grid-template-columns:2fr 1fr}.scroll{overflow:auto}table{width:100%;text-align:left;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{padding:.75rem .6rem;border-bottom:1px solid var(--line)}@media(max-width:750px){.split{grid-template-columns:1fr}}
+</style>
+<main><header><span class="eyebrow">YandexMusicRust / Статистика</span><small>Приём событий {{ 'включён' if enabled else 'отключён' }}</small></header>
+<h1>Активные установки</h1>
+<div class="line"><small>Уникальные ID установок · {{timestamp}} UTC</small><a class="button" href="/">Обновить</a></div>
+<section class="grid">{% for period,label in [('15m','15 минут'),('24h','24 часа'),('30d','30 дней')] %}
+<div class="card"><small>За {{label}}</small><b>{{active[period]}}</b></div>{% endfor %}</section>
+<section class="grid split"><div class="card"><h2>По дням</h2>
+{% set peak = days|map(attribute=1)|max %}
+<small>30 календарных дней UTC · Максимум {{peak}}</small>
+<div class="plot">{% for date,n in days %}<div class="bar" tabindex="0" aria-label="{{date}} · {{n}}" style="height:{{90*n/(peak or 1)}}%;{% if not n %}background:#61596e{% endif %}"></div>{% endfor %}</div>
+<div class="line"><small>{{days[0][0]}}</small><small>Сегодня · {{days[-1][1]}}</small></div></div>
+<div class="card"><h2>Версии</h2><p>Последняя за 30 дней</p>
+{% for version,n in versions %}<div class="line"><strong>v{{version}}</strong><small>{{n}} · {{(100*n/active['30d'])|round(1)}}%</small></div>
+<progress value="{{n}}" max="{{active['30d']}}"></progress>{% else %}Нет данных{% endfor %}</div></section>
+<section class="card"><h2>Установки за 30 дней</h2><div class="scroll"><table><thead><tr><th>ID установки</th><th>Версия</th><th>Последняя активность UTC</th></tr></thead>
+{% for row in installs %}<tr><td><code>{{row.id}}</code></td><td>{{row.version}}</td><td>{{row.seen}}</td></tr>
+{% else %}<tr><td colspan="3">Нет событий</td></tr>{% endfor %}</table></div>
+<nav>{% if page>1 %}<a href="?page={{page-1}}">← Назад</a>{% endif %}{% if page*50<active['30d'] %}<a href="?page={{page+1}}">Далее →</a>{% endif %}</nav></section>
+<p>Один человек может использовать несколько установок. После сброса ID установка учитывается заново.</p></main></html>
