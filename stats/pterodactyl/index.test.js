@@ -88,3 +88,38 @@ test('owner test accepts only the paired ID and build',async t=>{
   assert.equal((await (await fetch(base+'/api/stats',{headers})).json()).active['15m'],1)
   assert.match(await (await fetch(base,{headers})).text(),/Личный тест/)
 })
+
+test('browser approval is authenticated, expires, and upgrades retain one installation',async t=>{
+  const dir=fs.mkdtempSync(os.tmpdir()+'/ym-')
+  let now=1750000000
+  const server=create({dir,tunnel:true,ownerTest:true,clock:()=>now})
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close(()=>fs.rmSync(dir,{recursive:true})))
+  const base='http://127.0.0.1:'+server.address().port
+  const headers={authorization:'Basic '+Buffer.from('owner:'+fs.readFileSync(dir+'/owner','utf8')).toString('base64')}
+  const secret=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','')
+  const hash=require('node:crypto').createHash('sha256').update(secret).digest('hex')
+  const approve=h=>fetch(base+'/pair',{method:'POST',headers:h,body:hash})
+  const redeem=body=>fetch(base+'/v1/pair',{method:'POST',body})
+  const valid={...headers,'x-ym-pair':'approve'}
+  assert.equal((await fetch(base+'/pair')).status,401)
+  assert.equal((await fetch(base+'/pair',{headers})).status,200)
+  assert.equal((await approve({})).status,401)
+  assert.equal((await approve(headers)).status,403)
+  assert.equal((await approve(valid)).status,204)
+  now+=61
+  assert.equal((await redeem(secret)).status,202)
+  assert.equal((await approve(valid)).status,204)
+  assert.equal((await redeem('b'.repeat(64))).status,202)
+  const id=await (await redeem(secret)).text()
+  assert.equal(id,fs.readFileSync(dir+'/test-id.txt','utf8'))
+  assert.equal((await redeem(secret)).status,202)
+  for(const version of ['5.138.0','5.139.0','5.140.0']) {
+    now+=300
+    const response=await fetch(base+'/v1/activity',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,version})})
+    assert.equal(response.status,204)
+  }
+  const stats=await (await fetch(base+'/api/stats',{headers})).json()
+  assert.deepEqual(stats.versions,[['5.140.0',1]])
+  assert.equal(stats.active['30d'],1)
+})

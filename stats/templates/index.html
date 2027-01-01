@@ -17,7 +17,7 @@ progress{accent-color:#b99aff;width:100%;height:.65rem;margin-bottom:.6rem}
 .split{grid-template-columns:2fr 1fr}.scroll{overflow:auto}table{width:100%;text-align:left;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
 td,th{padding:.75rem .6rem;border-bottom:1px solid var(--line)}@media(max-width:750px){.split{grid-template-columns:1fr}}
 </style>
-<main><header><span class="eyebrow">YandexMusicRust / Статистика</span><small>{% if ownerTest %}Личный тест · 5.138.0{% else %}Приём событий {{ 'включён' if enabled else 'отключён' }}{% endif %}</small></header>
+<main><header><span class="eyebrow">YandexMusicRust / Статистика</span><small>{% if ownerTest %}Личный тест · одна установка{% else %}Приём событий {{ 'включён' if enabled else 'отключён' }}{% endif %}</small></header>
 <h1>Активные установки</h1>
 <div class="line"><small>Уникальные ID установок · {{timestamp}} UTC</small><a class="button" href="/">Обновить</a></div>
 <section class="grid">{% for period,label in [('15m','15 минут'),('24h','24 часа'),('30d','30 дней')] %}

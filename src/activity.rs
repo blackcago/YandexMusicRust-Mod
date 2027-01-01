@@ -4,7 +4,10 @@ use std::{
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 use uuid::Uuid;
@@ -42,6 +45,7 @@ fn dialog(text: &str, flags: u32) -> i32 {
     }
 }
 
+#[derive(Clone)]
 pub struct Activity(Option<(PathBuf, String, mpsc::Sender<()>)>);
 
 fn read_id(path: &std::path::Path, notice: &str) -> Option<String> {
@@ -75,7 +79,18 @@ impl Activity {
             });
         let notice=format!("Для подсчёта активных установок и версий клиент при запуске и каждые 5 минут работы (включая трей) отправляет случайный ID установки и версию. Сервер отмечает время и день, хранит данные до 30 дней и ещё до часа на очистку. IP виден при соединении и не сохраняется в базе. Треки, имена и токены не отправляются.\n\nПолучатель: {operator}\nАдрес: {endpoint}\n\nУчастие добровольное. Отозвать согласие и удалить местный ID можно здесь же через меню в трее.");
         let notice = if OWNER_TEST {
-            format!("Личный тест 5.138.0. Случайный ID берётся из test-id.txt. HTTPS проходит через CloudPub, который видит запрос и IP. Отзыв удаляет согласие. Для удаления тестового ID удалите также test-id.txt.\n\n{notice}")
+            let previous=format!("Личный тест 5.138.0. Случайный ID берётся из test-id.txt. HTTPS проходит через CloudPub, который видит запрос и IP. Отзыв удаляет согласие. Для удаления тестового ID удалите также test-id.txt.\n\n{notice}");
+            let current=format!("Личный тест владельца. ID привязывается через браузер и сохраняется при обновлениях. HTTPS проходит через CloudPub, который видит запрос и IP.\n\n{notice}");
+            // Migrate only the exact old policy, matching recipient, URL and local ID.
+            if let Some(id) = read_id(&path, &previous) {
+                if owner_id(&path).is_some_and(|v| v.to_string() == id) {
+                    let _ = fs::write(&path, format!("{id}\n{current}"));
+                } else {
+                    let _ = fs::remove_file(&path);
+                    let _ = fs::write(path.with_extension("asked"), b"1");
+                }
+            }
+            current
         } else {
             notice
         };
@@ -84,9 +99,7 @@ impl Activity {
         let policy = notice.clone();
         std::thread::spawn(move || loop {
             if let Some(id) = read_id(&file, &policy) {
-                if !OWNER_TEST || owner_id(&file).is_some_and(|v| v.to_string() == id) {
-                    send(endpoint, &id);
-                }
+                send(endpoint, &id);
             }
             if let Err(mpsc::RecvTimeoutError::Disconnected) =
                 rx.recv_timeout(Duration::from_secs(300))
@@ -94,10 +107,26 @@ impl Activity {
                 break;
             }
         });
-        Self(Some((path, notice, tx)))
+        let state = Self(Some((path.clone(), notice, tx)));
+        if OWNER_TEST && !path.exists() && !path.with_extension("asked").exists() {
+            state.settings();
+        }
+        state
     }
 
     pub fn settings(&self) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let state = self.clone();
+        std::thread::spawn(move || {
+            state.prompt();
+            BUSY.store(false, Ordering::Release);
+        });
+    }
+
+    fn prompt(&self) {
         let Some((path, notice, tx)) = &self.0 else {
             dialog(
                 "Сбор отключён в этой сборке. Данные не отправляются.",
@@ -106,26 +135,31 @@ impl Activity {
             return;
         };
         let enabled = read_id(path, notice).is_some();
+        let _ = fs::create_dir_all(path.parent().unwrap());
+        if OWNER_TEST {
+            let _ = fs::write(path.with_extension("asked"), b"1");
+        }
+        let question = if enabled {
+            "Отправка включена. Отозвать согласие?"
+        } else {
+            if OWNER_TEST {
+                "Разрешить отправку и открыть привязку в браузере?"
+            } else {
+                "Разрешить отправку?"
+            }
+        };
+        if dialog(&format!("{notice}\n\n{question}"), MB_YESNO | MB_DEFBUTTON2) != IDYES {
+            return;
+        }
         let id = if OWNER_TEST && !enabled {
-            let Some(id) = owner_id(path) else {
-                let folder = path.parent().unwrap();
-                let _ = fs::create_dir_all(folder);
-                dialog("Скачайте data/test-id.txt с вашего сервера в открывшуюся папку. Затем снова выберите «Статистика установки…».", MB_OK);
-                let _ = Command::new("explorer.exe").arg(folder).spawn();
+            let Some(id) = pair() else {
+                dialog("Привязка не завершена. Проверьте обновление панели и доступ к ней. Повторить можно через меню в трее.",MB_ICONWARNING);
                 return;
             };
             Some(id)
         } else {
             None
         };
-        let question = if enabled {
-            "Отправка включена. Отозвать согласие?"
-        } else {
-            "Разрешить отправку?"
-        };
-        if dialog(&format!("{notice}\n\n{question}"), MB_YESNO | MB_DEFBUTTON2) != IDYES {
-            return;
-        }
         let result = if enabled {
             fs::remove_file(path)
         } else {
@@ -139,6 +173,9 @@ impl Activity {
         if result.is_err() {
             dialog("Не удалось сохранить изменение.", MB_ICONERROR);
         } else {
+            if OWNER_TEST {
+                let _ = fs::remove_file(path.with_file_name("test-id.txt"));
+            }
             let _ = tx.send(());
         }
     }
@@ -182,4 +219,57 @@ fn send(endpoint: &str, id: &str) {
         );
     }
     let _ = child.wait();
+}
+
+// Only a one-time challenge reaches the browser. The admin password stays there.
+fn pair() -> Option<Uuid> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let base = ENDPOINT?.strip_suffix("/v1/activity")?;
+    let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let challenge = format!("{:x}", Sha256::digest(secret.as_bytes()));
+    let curl = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32/curl.exe");
+    super::open_external(&format!("{base}/pair#{challenge}"));
+    let until = std::time::Instant::now() + Duration::from_secs(180);
+    let code = challenge[..8].to_owned();
+    std::thread::spawn(move || {
+        dialog(&format!("Код этого ПК: {code}\nВойдите в панель и подтвердите совпадающий код в течение трёх минут. Пароль вводите только на сайте панели."),MB_OK);
+    });
+    while std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_secs(3));
+        let mut child = Command::new(&curl)
+            .creation_flags(0x08000000)
+            .args([
+                "-q",
+                "--silent",
+                "--fail",
+                "--proto",
+                "=https",
+                "--max-time",
+                "6",
+                "--max-filesize",
+                "128",
+                "-H",
+                "Content-Type: text/plain",
+                "--data-binary",
+                "@-",
+                "--url",
+                &format!("{base}/v1/pair"),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        child.stdin.take()?.write_all(secret.as_bytes()).ok()?;
+        let out = child.wait_with_output().ok()?;
+        if out.status.success() {
+            if let Ok(id) = Uuid::try_parse_ascii(&out.stdout) {
+                if id.get_version_num() == 4 {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
 }

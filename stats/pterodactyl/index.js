@@ -78,7 +78,10 @@ function create({dir, enabled=false, ownerTest=false, tls, proxy=false, tunnel=f
     if (typeof id!=='string'||typeof version!=='string'||
         !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-)4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)||
         !/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/.test(version)) return 400
-    if (ownerTest && (version!=='5.138.0' || id!==fs.readFileSync(pairing,'utf8').trim())) return 403
+    if (ownerTest) {
+      const [major,minor]=version.split('.').map(Number)
+      if (major<5 || (major===5 && minor<138) || id!==fs.readFileSync(pairing,'utf8').trim()) return 403
+    }
     const now=clock(), day=Math.floor(now/DAY)
     const old=db.prepare('SELECT seen FROM installs WHERE id=?').get(id)
     if (old ? now-old.seen<60 && Math.floor(old.seen/DAY)===day : limited('new',60)) return 429
@@ -90,6 +93,7 @@ function create({dir, enabled=false, ownerTest=false, tls, proxy=false, tunnel=f
     } catch (e) { db.exec('ROLLBACK'); throw e }
     return 204
   }
+  const pair=ownerTest && require('./pairing')(pairing,clock,limited)
   const server=(tls?require('node:https'):require('node:http')).createServer({
     ...tls,requestTimeout:15000,headersTimeout:10000,maxHeaderSize:8192
   },async(req,res)=>{
@@ -104,14 +108,17 @@ function create({dir, enabled=false, ownerTest=false, tls, proxy=false, tunnel=f
           (req.headers['x-forwarded-proto'] && req.headers['x-forwarded-proto']!=='https'))) return finish(403)
       if (!tunnel && !tls && (!proxy || req.headers['x-forwarded-proto']!=='https')) return finish(403)
       if (req.method==='POST' && req.url==='/v1/activity') return finish(await record(req))
+      if (pair && req.method==='POST' && req.url==='/v1/pair') return await pair.redeem(req,finish)
+      const pairingRequest=pair && req.url==='/pair' && ['GET','POST'].includes(req.method)
       const [route,query]=req.url.split('?')
-      if (req.method!=='GET'||!['/','/api/stats'].includes(route)) return finish(404)
+      if (!pairingRequest && (req.method!=='GET'||!['/','/api/stats'].includes(route))) return finish(404)
       const auth=Buffer.from(req.headers.authorization||'')
       if (auth.length!==expected.length || !crypto.timingSafeEqual(auth,expected)) {
         if (limited('denied',12)) return finish(429)
         res.setHeader('WWW-Authenticate','Basic realm="YMR owner"')
         return finish(401)
       }
+      if (pairingRequest) return await pair.authorize(req,res,finish)
       const page=Number(new URLSearchParams(query).get('page'))
       const data=stats(Number.isSafeInteger(page)&&page>0&&page<=1000000?page:1)
       if (route==='/api/stats') {
@@ -135,7 +142,7 @@ if (require.main===module) {
   const cloudpub=require('./cloudpub')
   const token=cloudpub.readToken('data')
   const ownerTest=fs.existsSync('owner-test.flag')
-  if (ownerTest) console.log('Owner test only: data/test-id.txt, version 5.138.0')
+  if (ownerTest) console.log('Owner test only: automatic pairing')
   if (token) {
     const server=create({dir:'data',tunnel:true,ownerTest,enabled:false})
     server.maxConnections=80
