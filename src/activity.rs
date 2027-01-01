@@ -12,6 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const ENDPOINT: Option<&str> = option_env!("YM_ACTIVITY_URL");
 const OPERATOR: Option<&str> = option_env!("YM_ACTIVITY_OPERATOR");
+const OWNER_TEST: bool = option_env!("YM_OWNER_TEST").is_some();
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn config() -> Option<(&'static str, &'static str)> {
@@ -51,6 +52,12 @@ fn read_id(path: &std::path::Path, notice: &str) -> Option<String> {
         .then(|| id.to_owned())
 }
 
+fn owner_id(path: &std::path::Path) -> Option<Uuid> {
+    let value = fs::read_to_string(path.with_file_name("test-id.txt")).ok()?;
+    let id = Uuid::parse_str(value.trim()).ok()?;
+    (id.get_version_num() == 4 && id.to_string() == value.trim()).then_some(id)
+}
+
 impl Activity {
     pub fn start() -> Self {
         let Some((endpoint, operator)) = config() else {
@@ -61,14 +68,25 @@ impl Activity {
         };
         let path = PathBuf::from(root)
             .join("YandexMusicRust")
-            .join("activity.optin");
+            .join(if OWNER_TEST {
+                "owner-test.optin"
+            } else {
+                "activity.optin"
+            });
         let notice=format!("Для подсчёта активных установок и версий клиент при запуске и каждые 5 минут работы (включая трей) отправляет случайный ID установки и версию. Сервер отмечает время и день, хранит данные до 30 дней и ещё до часа на очистку. IP виден при соединении и не сохраняется в базе. Треки, имена и токены не отправляются.\n\nПолучатель: {operator}\nАдрес: {endpoint}\n\nУчастие добровольное. Отозвать согласие и удалить местный ID можно здесь же через меню в трее.");
+        let notice = if OWNER_TEST {
+            format!("Личный тест 5.138.0. Случайный ID берётся из test-id.txt. HTTPS проходит через CloudPub, который видит запрос и IP. Отзыв удаляет согласие. Для удаления тестового ID удалите также test-id.txt.\n\n{notice}")
+        } else {
+            notice
+        };
         let (tx, rx) = mpsc::channel();
         let file = path.clone();
         let policy = notice.clone();
         std::thread::spawn(move || loop {
             if let Some(id) = read_id(&file, &policy) {
-                send(endpoint, &id);
+                if !OWNER_TEST || owner_id(&file).is_some_and(|v| v.to_string() == id) {
+                    send(endpoint, &id);
+                }
             }
             if let Err(mpsc::RecvTimeoutError::Disconnected) =
                 rx.recv_timeout(Duration::from_secs(300))
@@ -88,6 +106,18 @@ impl Activity {
             return;
         };
         let enabled = read_id(path, notice).is_some();
+        let id = if OWNER_TEST && !enabled {
+            let Some(id) = owner_id(path) else {
+                let folder = path.parent().unwrap();
+                let _ = fs::create_dir_all(folder);
+                dialog("Скачайте data/test-id.txt с вашего сервера в открывшуюся папку. Затем снова выберите «Статистика установки…».", MB_OK);
+                let _ = Command::new("explorer.exe").arg(folder).spawn();
+                return;
+            };
+            Some(id)
+        } else {
+            None
+        };
         let question = if enabled {
             "Отправка включена. Отозвать согласие?"
         } else {
@@ -99,8 +129,12 @@ impl Activity {
         let result = if enabled {
             fs::remove_file(path)
         } else {
-            fs::create_dir_all(path.parent().unwrap())
-                .and_then(|_| fs::write(path, format!("{}\n{notice}", Uuid::new_v4())))
+            fs::create_dir_all(path.parent().unwrap()).and_then(|_| {
+                fs::write(
+                    path,
+                    format!("{}\n{notice}", id.unwrap_or_else(Uuid::new_v4)),
+                )
+            })
         };
         if result.is_err() {
             dialog("Не удалось сохранить изменение.", MB_ICONERROR);

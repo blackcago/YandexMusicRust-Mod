@@ -14,8 +14,12 @@ const html = fs.readFileSync(path.join(__dirname,template),'utf8')
   .replace('days[-1]', 'days[29]')
 const view = new nunjucks.Environment(null,{autoescape:true})
 
-function create({dir, enabled=false, tls, proxy=false, tunnel=false, clock=()=>Math.floor(Date.now()/1000)}) {
+function create({dir, enabled=false, ownerTest=false, tls, proxy=false, tunnel=false, clock=()=>Math.floor(Date.now()/1000)}) {
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
+  const pairing = path.join(dir,'test-id.txt')
+  if (ownerTest && !fs.existsSync(pairing)) {
+    fs.writeFileSync(pairing,crypto.randomUUID(),{flag:'wx',mode:0o600})
+  }
   const file = path.join(dir,'owner')
   if (!fs.existsSync(file)) {
     fs.writeFileSync(file,crypto.randomBytes(32).toString('base64url'),{flag:'wx',mode:0o600})
@@ -56,10 +60,10 @@ function create({dir, enabled=false, tls, proxy=false, tunnel=false, clock=()=>M
       .all(now-30*DAY).map(r=>[r.version,r.n])
     const installs=db.prepare('SELECT id,version,seen FROM installs WHERE seen>=? ORDER BY seen DESC,id LIMIT 50 OFFSET ?')
       .all(now-30*DAY,(page-1)*50).map(r=>({...r,seen:utc(r.seen)}))
-    return {enabled,timestamp:utc(now),page,active,days,versions,installs}
+    return {enabled,ownerTest,timestamp:utc(now),page,active,days,versions,installs}
   }
   async function record(req) {
-    if (!enabled) return 503
+    if (!enabled && !ownerTest) return 503
     if (limited('events',1200)) return 429
     if (req.headers['content-type']?.split(';')[0]!=='application/json') return 400
     let body=''
@@ -74,6 +78,7 @@ function create({dir, enabled=false, tls, proxy=false, tunnel=false, clock=()=>M
     if (typeof id!=='string'||typeof version!=='string'||
         !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-)4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)||
         !/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/.test(version)) return 400
+    if (ownerTest && (version!=='5.138.0' || id!==fs.readFileSync(pairing,'utf8').trim())) return 403
     const now=clock(), day=Math.floor(now/DAY)
     const old=db.prepare('SELECT seen FROM installs WHERE id=?').get(id)
     if (old ? now-old.seen<60 && Math.floor(old.seen/DAY)===day : limited('new',60)) return 429
@@ -129,11 +134,13 @@ if (require.main===module) {
   if (!Number.isInteger(port)||port<1||port>65535) throw Error('Set SERVER_PORT or config.json port')
   const cloudpub=require('./cloudpub')
   const token=cloudpub.readToken('data')
+  const ownerTest=fs.existsSync('owner-test.flag')
+  if (ownerTest) console.log('Owner test only: data/test-id.txt, version 5.138.0')
   if (token) {
-    const server=create({dir:'data',tunnel:true,enabled:false})
+    const server=create({dir:'data',tunnel:true,ownerTest,enabled:false})
     server.maxConnections=80
     server.listen(port,'127.0.0.1',()=>{
-      console.log('Listening on port',port,'CloudPub local only. Collection disabled.')
+      console.log('Listening on port',port,'CloudPub local only. General collection disabled.')
       cloudpub.start(server,port,token)
     })
     return
@@ -141,7 +148,7 @@ if (require.main===module) {
   console.log('CloudPub inactive. Set CLOUDPUB_TOKEN or data/cloudpub.token')
   const tls=fs.existsSync('data/key.pem')?{key:fs.readFileSync('data/key.pem'),cert:fs.readFileSync('data/fullchain.pem')}:null
   const proxy=config.trustedHttpsProxy===true
-  const server=create({dir:'data',tls,proxy,enabled:process.env.ACCEPT_ACTIVITY==='1'})
+  const server=create({dir:'data',tls,proxy,ownerTest,enabled:!ownerTest && process.env.ACCEPT_ACTIVITY==='1'})
   server.maxConnections=80
   server.listen(port,'0.0.0.0',()=>{
     console.log('Listening on port',port,tls?'HTTPS':proxy?'HTTPS proxy':'Health only: configure HTTPS')

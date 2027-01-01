@@ -70,3 +70,21 @@ test('CloudPub loopback, owner authentication and disabled collection',async t=>
     assert.equal(await new Promise(resolve=>child.once('close',resolve)),0)
   }
 })
+
+test('owner test accepts only the paired ID and build',async t=>{
+  const dir=fs.mkdtempSync(os.tmpdir()+'/ym-')
+  const server=create({dir,tunnel:true,ownerTest:true})
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close(()=>fs.rmSync(dir,{recursive:true})))
+  const base='http://127.0.0.1:'+server.address().port
+  const headers={authorization:'Basic '+Buffer.from('owner:'+fs.readFileSync(dir+'/owner','utf8')).toString('base64')}
+  const post=async(id,version)=>(await fetch(base+'/v1/activity',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,version})})).status
+  const id=fs.readFileSync(dir+'/test-id.txt','utf8')
+  assert.equal(await post(crypto.randomUUID(),'5.138.0'),403)
+  assert.equal(await post(id,'5.137.0'),403)
+  assert.equal(await post(id,'5.138.0'),204)
+  assert.equal(await post(id,'5.138.0'),429)
+  assert.equal((await fetch(base+'/data/test-id.txt')).status,404)
+  assert.equal((await (await fetch(base+'/api/stats',{headers})).json()).active['15m'],1)
+  assert.match(await (await fetch(base,{headers})).text(),/Личный тест/)
+})
